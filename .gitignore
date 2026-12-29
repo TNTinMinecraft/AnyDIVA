@@ -1,0 +1,57 @@
+# Build trees, local captures and caches
+/build*/
+/cmake-build-*/
+/out/
+/checks/
+/.vs/
+/.idea/
+*.log
+*.debug.txt
+*.perf.csv
+*.passes.csv
+__pycache__/
+*.py[cod]
+*.user
+*.obj
+*.o
+*.exe
+*.dll
+*.pdb
+*.a
+*.lib
+*.zip
+*.7z
+*.rar
+*.tmp
+*.bak
+*.rdc
+*.mkv
+*.mp4
+.DS_Store
+Thumbs.db
+
+# Downloaded dependencies. deps/cpk is part of the source tree.
+/deps/*
+!/deps/cpk/
+
+# Local installations and packages
+/win-x64*/
+/releases/
+
+# Player files, local game resources and secrets
+preferences.json
+rhythm-scores.json
+imgui.ini
+.env
+.env.*
+*.pem
+*.key
+/shirts/
+/mods/
+/rom/
+/Steam_DLC/
+*.cpk
+*.farc
+*.dsc
+*.usm
+*.ogg

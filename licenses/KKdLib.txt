@@ -1,0 +1,8 @@
+KKdLib by korenkonder
+https://github.com/korenkonder/KKdLib
+Revision af9365eb2cb29742d75ec8c6beb6115d09837676
+
+AnyDIVA uses the library's farc reader. The build replaces the MSVC-only
+vector iterator field in memory_stream.cpp with its standard equivalent.
+The upstream checkout does not include an explicit redistribution license.
+Check permissions with the upstream author before distributing a binary.

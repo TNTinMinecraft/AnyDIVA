@@ -3,6 +3,15 @@
 // Original module: MikuMikuLibrary/Archives/CriMw/{CpkArchive,UtfTable}.cs
 #include "cpk/mml_cpk.h"
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <system_error>
+#endif
+
 #include <array>
 #include <cstring>
 #include <limits>
@@ -53,11 +62,51 @@ struct CpkSource::Cipher {
   Cipher& operator=(const Cipher&) = delete;
 };
 
+#ifndef _WIN32
+// SAF 宿主在 JNI 返回后关闭 ParcelFileDescriptor。副本在挂载失败时也要释放。
+struct CpkSource::Descriptor {
+  int fd;
+
+  explicit Descriptor(int borrowed_fd) {
+    do {
+      fd = ::fcntl(borrowed_fd, F_DUPFD_CLOEXEC, 0);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0)
+      throw std::system_error(errno, std::generic_category(), "Duplicate CPK");
+  }
+  ~Descriptor() { ::close(fd); }
+  Descriptor(const Descriptor&) = delete;
+  Descriptor& operator=(const Descriptor&) = delete;
+};
+
+CpkSource::CpkSource(int borrowed_fd)
+    : descriptor_(std::make_unique<Descriptor>(borrowed_fd)) {
+  struct stat info {};
+  while (::fstat(descriptor_->fd, &info) < 0) {
+    if (errno != EINTR)
+      throw std::system_error(errno, std::generic_category(), "Stat CPK");
+  }
+  if (!S_ISREG(info.st_mode) || info.st_size < 0)
+    throw std::runtime_error("CPK requires a seekable file with known size");
+  if (info.st_size < 16)
+    throw std::runtime_error("Missing or truncated CPK");
+  length_ = static_cast<uint64_t>(info.st_size);
+  // 部分文档提供程序可打开文件却不允许随机读取。包头由后续 Table 验证。
+  char last;
+  ReadAt(length_ - 1, &last, 1);
+  Initialize();
+}
+#endif
+
 CpkSource::CpkSource(const std::filesystem::path& path)
     : input_(path, std::ios::binary | std::ios::ate) {
   if (!input_ || input_.tellg() < 16)
     throw std::runtime_error("Missing or truncated CPK");
   length_ = static_cast<uint64_t>(input_.tellg());
+  Initialize();
+}
+
+void CpkSource::Initialize() {
   const auto* info = mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CBC);
   if (!info)
     throw std::runtime_error("Missing CPK cipher support");
@@ -77,6 +126,27 @@ CpkSource::~CpkSource() = default;
 void CpkSource::ReadAt(uint64_t offset, void* bytes, std::size_t count) {
   if (offset > length_ || count > length_ - offset)
     throw std::runtime_error("CPK read outside package");
+#ifndef _WIN32
+  if (descriptor_) {
+    // length_ 来自该描述符的 off_t，以上范围检查保证每次转换都能表示。
+    auto* output = static_cast<char*>(bytes);
+    while (count) {
+      const auto n =
+          ::pread(descriptor_->fd, output, count, static_cast<off_t>(offset));
+      if (n < 0) {
+        if (errno == EINTR)
+          continue;
+        throw std::system_error(errno, std::generic_category(), "Read CPK");
+      }
+      if (!n)
+        throw std::runtime_error("Short CPK read");
+      offset += n;
+      output += n;
+      count -= n;
+    }
+    return;
+  }
+#endif
   input_.clear();
   if (!input_.seekg(static_cast<std::streamoff>(offset))
            .read(static_cast<char*>(bytes),

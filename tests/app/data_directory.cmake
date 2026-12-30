@@ -35,6 +35,21 @@ if(NOT IS_DIRECTORY "${data}/checks")
 endif()
 run_probe(0 "second" --rom app/game --output reports)
 run_probe(1 "app/game/rom/private" --rom app/game --output reports)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+  # 在临时 HOME 下模拟无 --data-dir 的启动，不能接触真实用户的偏好。
+  set(home "${root}/用户 目录")
+  set(default_data "${home}/Library/Application Support/AnyDIVA")
+  file(MAKE_DIRECTORY "${default_data}")
+  file(WRITE "${default_data}/preferences.json" "${config}")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env "HOME=${home}" "${install}/${name}" --probe --no-mods
+    WORKING_DIRECTORY "${root}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+  if(NOT result STREQUAL "0" OR NOT output MATCHES "PV004 Fixture" OR
+     NOT IS_DIRECTORY "${default_data}/checks")
+    message(FATAL_ERROR "macOS default data directory failed: ${result} ${output} ${error}")
+  endif()
+endif()
 file(READ "${data}/preferences.json" actual)
 file(GLOB_RECURSE files RELATIVE "${install}" "${install}/*")
 list(REMOVE_ITEM files "${name}" "game/rom/pv_db.txt")

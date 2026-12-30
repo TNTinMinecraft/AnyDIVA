@@ -56,7 +56,10 @@ Library::Library(const Rom& r, const Options& o, Scores& s)
     cover_grid_ = p.view == "grid";
   }
   menu_audio_->SetVolumes(bgm_volume_, se_volume_, button_volume_);
-  if (o.action == "--check-menu" || o.action == "--check-flow")
+  const bool check_rom_menu = o.action == "--check-menu" ||
+                              o.action == "--check-flow" ||
+                              o.action == "--check-fullscreen-menu";
+  if (check_rom_menu)
     mode = "rom";
   else if (o.check && (mode.empty() || o.action == "--check-controls"))
     mode = "imgui";
@@ -66,13 +69,12 @@ Library::Library(const Rom& r, const Options& o, Scores& s)
     menu_language_ = o.menu_language;
   else if (o.prefs)
     menu_language_ = o.prefs->menu_language;
-  cpk_source_ = r.mount && AssetIsFile(r.source / "diva_main.cpk");
+  cpk_source_ = r.mount && (o.open_assets || AssetIsFile(r.source / "diva_main.cpk"));
   dlc_enabled_ = o.prefs ? o.prefs->dlc_enabled : o.assets.dlc;
   if (mode != "imgui") {
     game_ = std::make_unique<RomMenu>(*this,
                                       (o.pv || o.mode != Mode::kLibrary) &&
-                                          o.action != "--check-menu" &&
-                                          o.action != "--check-flow",
+                                          !check_rom_menu,
                                       menu_language_);
     if (o.mode == Mode::kLibrary && !o.prefs)
       level_ = 1;
@@ -206,6 +208,7 @@ void Library::RequestAssetReload() {
     return;
   AssetReload request;
   request.menu_language = draft_language_;
+  request.render_percent = draft_render_percent_;
   request.dlc = draft_dlc_;
   request.dlc_changed = draft_dlc_ != opts_.assets.dlc;
   request.pv = song_ ? song_->id : 0;
@@ -244,6 +247,8 @@ void Library::RejectAssetReload(std::string message) {
 }
 
 void Library::RestoreAssetReload(const AssetReload& request) {
+  // 分辨率与资源一起提交，失败或取消时旧菜单和渲染目标均保持原值。
+  system_.quality.percent = request.render_percent;
   // 不复用旧表的曲目指针。即使切换语言或禁用 DLC 后曲目移除，也保留偏好中的逐曲数据。
   if (bool(game_) != (request.page != "imgui"))
     SwitchMenu(false);
@@ -625,6 +630,6 @@ void Library::Draw(Renderer& renderer) {
       error = std::string("原始菜单不可用，已切换到 ImGui    ") + e.what();
     }
   }
-  DrawImGui(renderer);
+  DrawImGui(&renderer);
 }
 }  // namespace anydiva

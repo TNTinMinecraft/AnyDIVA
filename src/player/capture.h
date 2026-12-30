@@ -3,8 +3,15 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 #include <vector>
+
+#ifdef ANYDIVA_METAL_PRESENT
+#include <optional>
+
+#include "platform/metal_present.h"
+#endif
 
 namespace anydiva {
 class Renderer;
@@ -27,13 +34,21 @@ class FrameCapture {
     double elapsed, submitted, media;
     float ratio, pose_ratio;
     int pose_steps;
+    double device, submit_device, draw;
+    std::uint32_t frame_id;
   };
 
   std::vector<LiveFrame> live_;
   std::chrono::steady_clock::time_point started_{}, sampled_at_{};
+  double device_at_sample_{};
+#ifdef ANYDIVA_METAL_PRESENT
+  std::optional<platform::MetalPresentTrace> present_;
+#endif
 
   // 完成整段后一次写盘，避免记录器自身改变下一拍的间隔。
-  bool TracePlayback(const Show& show);
+  bool TracePlayback(const Show& show, double draw, double submit_device,
+                     std::uint32_t frame_id);
+  void WriteTrace(const Show& show);
 
   // 读取后端回调的图像数，性能模式另输出帧间隔分位数，缺图或资源错误终止检查。
   void Verify(Renderer& renderer, const Show* show);
@@ -50,8 +65,16 @@ class FrameCapture {
   /// 请求当前窗口下一张可见帧，文件名取实际绘制的时刻。
   void Request() noexcept { requested_ = true; }
 
+#ifdef ANYDIVA_METAL_PRESENT
+  /// 队列与单次连续演出同寿命。暂停或切歌时旧通知不会再影响新演出。
+  bool Pace(bool fullscreen) { return present_ && present_->Pace(fullscreen); }
+  void StopPacing() { present_.reset(); }
+#endif
+
   /// 正常播放取音频时间，离线检查跳到样本时间并为指定时刻复现判定。
   double Time(Show& show, bool starting);
+  /// 在 Tick 确认 MV 自然结束后写出整曲数据，不补造一帧曲终画面。
+  void FinishSync(const Show& show);
   /// 负责调用 Renderer::end。所有离线样本通过校验时才返回 true。
   bool Submit(Renderer& renderer, Show* show, int menu_pv, double time);
 };

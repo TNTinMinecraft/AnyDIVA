@@ -18,7 +18,12 @@ namespace {
 using std::size_t;
 using std::uint64_t;
 constexpr size_t kPageSize = 256u << 10;
+#ifdef __ANDROID__
+// 四个包同时挂载时，共保留最多 64 MiB 缓存页，游标借出的页另计。
+constexpr size_t kCacheLimit = 16u << 20;
+#else
 constexpr size_t kCacheLimit = 96u << 20;
+#endif
 constexpr size_t kMaxCachedPages = 4096;
 using Page = std::vector<char>;
 using PageRef = std::shared_ptr<const Page>;
@@ -35,6 +40,17 @@ struct Extent {
 // 最后一个游标退出时才关闭归档，重新挂载不会使正在解码的旧流失效。
 struct CpkReader::State {
   explicit State(const std::filesystem::path& file) : path(file), source(file) {
+    Index();
+  }
+
+#ifndef _WIN32
+  State(const std::filesystem::path& label, int borrowed_fd)
+      : path(label), source(borrowed_fd) {
+    Index();
+  }
+#endif
+
+  void Index() {
     const auto header =
         ParseCpkHeader(source.Table(0, "CPK "), source.Length());
     const auto table = source.Table(header.toc_offset, "TOC ", header.toc_size);
@@ -200,6 +216,12 @@ class MemberBuffer final : public std::streambuf {
 CpkReader::CpkReader(const std::filesystem::path& path)
     : state_(std::make_shared<State>(path)) {
 }
+
+#ifndef _WIN32
+CpkReader::CpkReader(const std::filesystem::path& label, int borrowed_fd)
+    : state_(std::make_shared<State>(label, borrowed_fd)) {
+}
+#endif
 
 CpkReader::~CpkReader() = default;
 

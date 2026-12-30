@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <istream>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -46,6 +47,29 @@ class AssetMount {
 /// 接受解包目录、游戏根或 diva_main.cpk。模组重载创建新挂载，不覆盖播放线程的旧索引。
 std::shared_ptr<AssetMount> MountAssets(const std::filesystem::path& path,
                                         const AssetOptions& options = {});
+
+#ifndef _WIN32
+class CpkReader;
+
+/// 来自文档选择器的原始包。组装完成后供曲库和语言视图共享，不依赖真实目录。
+class CpkFiles {
+ public:
+  /// 返回后即可关闭原描述符。只登记已安装但未启用的 DLC 时传入 -1。
+  void Add(const std::string& name, int borrowed_fd);
+
+ private:
+  friend struct AssetMount::Impl;
+  struct File {
+    std::shared_ptr<CpkReader> archive;
+    std::filesystem::file_time_type modified{};
+  };
+  std::map<std::string, File, std::less<>> files_;
+};
+
+/// 仅挂载宿主提供的包，不扫描磁盘或加载模组。
+std::shared_ptr<AssetMount> MountAssets(std::shared_ptr<const CpkFiles> files,
+                                        const AssetOptions& options = {});
+#endif
 
 /// 对松散文件使用文件缓冲区，对包成员使用独立的只读游标，支持二进制随机定位和行读取。
 class AssetInput : public std::istream {

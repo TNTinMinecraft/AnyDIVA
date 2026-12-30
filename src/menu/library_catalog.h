@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <iterator>
 #include <string>
+#include <string_view>
 
 #include "resources/rom.h"
 
@@ -35,6 +36,13 @@ const Chart* FindChart(const Song* song, int level);
 
 /// 按演出槽顺序返回角色代号，重复登场的演员也保留。
 std::string Performers(const Song& song);
+
+/// 各曲库共用曲号、双语曲名、读音、作者和角色搜索规则。
+bool Matches(const Song& song, std::string_view text,
+             std::string_view cast = {});
+
+/// ImGui 曲库列的升序比较。相同字段保留原有顺序。
+bool Less(const Song& a, const Song& b, int column);
 
 /// 资源盘断开、文件为空或检查失败都视为不可用，调用方选择回退方式。
 bool AvailableFile(const std::filesystem::path& path);

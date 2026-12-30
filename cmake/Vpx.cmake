@@ -39,6 +39,13 @@ if(ANYDIVA_VPX_LIBRARY)
 else()
   find_library(_vpx_library NAMES vpx libvpx ${_vpx_search}
     PATH_SUFFIXES "lib/${CMAKE_LIBRARY_ARCHITECTURE}" lib lib64 NO_CACHE)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND _vpx_library)
+    # 在同一个安装前缀内优先静态库，避免 .app 依赖构建机的 Homebrew 路径。
+    cmake_path(GET _vpx_library PARENT_PATH _vpx_dir)
+    if(EXISTS "${_vpx_dir}/libvpx.a")
+      set(_vpx_library "${_vpx_dir}/libvpx.a")
+    endif()
+  endif()
 endif()
 if(NOT EXISTS "${_vpx_include}/vpx/vp8dx.h" OR
    NOT EXISTS "${_vpx_include}/vpx/vpx_decoder.h" OR

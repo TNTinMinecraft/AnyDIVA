@@ -9,6 +9,7 @@
 #include "menu/library_catalog.h"
 #include "menu/menu_language.h"
 #include "pipeline/pipeline.h"
+#include "platform/native_window.h"
 
 namespace anydiva {
 namespace {
@@ -16,6 +17,21 @@ namespace {
 // 左右键可以在同一帧累积多个步长，负向越过首项时也要循环。
 int Cycle(int value, int steps, int count) {
   return (value + steps % count + count) % count;
+}
+
+// 用实际帧缓冲的 16:9 内容区标注基础分辨率，超采样倍率由上一行独立控制。
+std::string ResolutionFormat(int percent, int scale) {
+  const auto& io = ImGui::GetIO();
+  const auto area = platform::ContentViewport(
+      int(std::lround(io.DisplaySize.x * io.DisplayFramebufferScale.x)),
+      int(std::lround(io.DisplaySize.y * io.DisplayFramebufferScale.y)));
+  const SceneQuality quality{percent};
+  std::string text = "%d%%   " +
+                     std::to_string(quality.RenderPixels(area.width)) + " × " +
+                     std::to_string(quality.RenderPixels(area.height));
+  if (percent == SceneQuality::kMaxPercent && !scale)
+    text += "  (1:1)";
+  return text;
 }
 
 // 目录代码 base 对应日文。提示使用资源的语言自称，不把下次启动语言当成本次挂载。
@@ -90,6 +106,7 @@ void ChartSummary(const Song* song, int level, const Scores& scores) {
 struct SettingRows {
   int& selected;
   bool follow;
+  float scale;
 
   // 可滚动的小屏幕中只跟随键盘光标，普通滚轮浏览不抢回焦点。
   void Label(int id, const char* name) const {
@@ -101,7 +118,7 @@ struct SettingRows {
     } else {
       ImGui::TextUnformatted(name);
     }
-    ImGui::SameLine(std::min(185.f, ImGui::GetWindowWidth() * .43f));
+    ImGui::SameLine(std::min(185.f * scale, ImGui::GetWindowWidth() * .43f));
   }
 
   // 返回本次点击的方向。枚举可循环，谱面由曲库跳过缺失难度。
@@ -157,6 +174,15 @@ struct SettingRows {
 };
 }  // namespace
 
+// 两个设置入口都在确认后同步偏好与管线，取消时丢弃草稿。
+bool Library::ApplyRenderPercent(Renderer* renderer) {
+  const bool changed = system_.quality.percent != draft_render_percent_;
+  system_.quality.percent = draft_render_percent_;
+  if (renderer)
+    renderer->Graphics().Settings().quality.percent = draft_render_percent_;
+  return changed;
+}
+
 // 同帧收到多个按键也按顺序更新光标，每一行的变更独立排队。F11 已由播放器统一接管。
 void Library::SettingsKey(SDL_Keycode key) {
   using enum menu_settings::Setting;
@@ -173,10 +199,12 @@ void Library::SettingsKey(SDL_Keycode key) {
                                      : "se_ft_sys_enter_01");
     return;
   }
-  if (key == SDLK_UP || key == SDLK_DOWN || key == SDLK_TAB)
-    selected_setting_ =
-        Cycle(selected_setting_, key == SDLK_UP ? -1 : 1, kSettingCount);
-  else if (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN) {
+  if (key == SDLK_UP || key == SDLK_DOWN || key == SDLK_TAB) {
+    const int step = key == SDLK_UP ? -1 : 1;
+    selected_setting_ = Cycle(selected_setting_, step, kSettingCount);
+    if (opts_.touch_scale && selected_setting_ == kFullscreen)
+      selected_setting_ = Cycle(selected_setting_, step, kSettingCount);
+  } else if (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN) {
     const int page = menu_settings::SectionForRow(selected_setting_);
     const auto& tabs = menu_settings::kTabs;
     selected_setting_ =
@@ -209,7 +237,7 @@ void Library::SettingsUi(Renderer& renderer) {
   constexpr const char* aa[]{"MLAA", "FXAA", "关闭"};
   constexpr const char* scale[]{"1x", "1.5x", "2x"};
   constexpr const char* samples[]{"关闭", "2x", "4x"};
-  auto& quality = renderer.Graphics().Settings();
+  auto& pipeline = renderer.Graphics().Settings();
   auto step = [&](Setting id, int value, const auto& labels) {
     return Cycle(value, setting_steps_[id], int(std::size(labels)));
   };
@@ -219,8 +247,8 @@ void Library::SettingsUi(Renderer& renderer) {
   int music = step(kTheme, selector_theme_ + 1, kBgmThemes);
   bool fullscreen = setting_steps_[kFullscreen] % 2 != 0;
   bool automatic = auto_preview_ != (setting_steps_[kPreview] % 2 != 0);
-  quality.aa = step(kAa, quality.aa, aa);
-  quality.scale = step(kScale, quality.scale, scale);
+  pipeline.aa = step(kAa, pipeline.aa, aa);
+  pipeline.scale = step(kScale, pipeline.scale, scale);
   play_mode_ = step(kPlayMode, play_mode_, modes);
   if (setting_steps_[kLyrics] % 2)
     rhythm_display_.lyrics = !rhythm_display_.lyrics;
@@ -242,6 +270,11 @@ void Library::SettingsUi(Renderer& renderer) {
     draft_language_ = menu_language_;
     draft_dlc_ = opts_.assets.dlc;
   }
+  if (ImGui::IsWindowAppearing())
+    draft_render_percent_ = pipeline.quality.percent;
+  draft_render_percent_ =
+      std::clamp(draft_render_percent_ + setting_steps_[kRenderPercent],
+                 SceneQuality::kMinPercent, SceneQuality::kMaxPercent);
   std::array<const char*, kMenuLanguages.size()> labels{};
   int language = 0;
   for (size_t i = 0; i < kMenuLanguages.size(); ++i) {
@@ -284,7 +317,8 @@ void Library::SettingsUi(Renderer& renderer) {
   }
   ImGui::PopStyleVar();
   const auto active = menu_settings::SectionForRow(selected_setting_);
-  const SettingRows rows{selected_setting_, follow_setting_};
+  const SettingRows rows{selected_setting_, follow_setting_,
+                         std::max(1.f, opts_.touch_scale)};
   auto percent = [&](Setting id, const char* label, float& value) {
     int n = int(std::round(value * 100.f));
     if (rows.Slider(id, label, n, 0, 100, "%d%%"))
@@ -292,21 +326,30 @@ void Library::SettingsUi(Renderer& renderer) {
   };
   // 小窗口仅滚动选项，保留分页与确认按钮。分区各自保留滚动位置。
   const float line = ImGui::GetFrameHeightWithSpacing();
+  const float reserved = opts_.touch_scale ? 4.f : 6.f;
   const float panel =
-      std::clamp(ImGui::GetIO().DisplaySize.y - 6.f * line - 55.f, 3.f * line,
-                 10.4f * line);
+      std::clamp(ImGui::GetIO().DisplaySize.y - reserved * line - 55.f,
+                 3.f * line, 10.4f * line);
   ImGui::PushID("options-body");
   if (ImGui::BeginChild(kTabs[active].name, {0, panel},
                         ImGuiChildFlags_Borders)) {
     if (active == kGraphics) {
       rows.Choice(kStyle, "渲染风格  F2", style, styles);
-      rows.Choice(kAa, "抗锯齿  F6", quality.aa, aa);
-      rows.Choice(kScale, "超采样  F5", quality.scale, scale);
+      rows.Choice(kAa, "抗锯齿  F6", pipeline.aa, aa);
+      rows.Choice(kScale, "超采样  F5", pipeline.scale, scale);
+      rows.Slider(
+          kRenderPercent, "渲染分辨率", draft_render_percent_,
+          SceneQuality::kMinPercent, SceneQuality::kMaxPercent,
+          ResolutionFormat(draft_render_percent_, pipeline.scale).c_str());
+      ImGui::SetItemTooltip(
+          "3D 场景的基础分辨率。超采样为 1x 时，100%% 对应原始像素。");
       rows.Choice(kSamples, "多重采样", msaa, samples);
-      rows.Label(kFullscreen, "窗口模式  F11");
-      if (ImGui::Button("切换全屏 / 窗口", {-1, 0})) {
-        selected_setting_ = kFullscreen;
-        fullscreen = !fullscreen;
+      if (!opts_.touch_scale) {
+        rows.Label(kFullscreen, "窗口模式  F11");
+        if (ImGui::Button("切换全屏 / 窗口", {-1, 0})) {
+          selected_setting_ = kFullscreen;
+          fullscreen = !fullscreen;
+        }
       }
       ImGui::Separator();
       rows.Choice(kLanguage, "菜单与曲库语言", language, labels);
@@ -358,12 +401,14 @@ void Library::SettingsUi(Renderer& renderer) {
   ImGui::EndChild();
   ImGui::PopID();
   follow_setting_ = false;
-  ImGui::TextDisabled(
-      "↑ ↓ 选择    ← → 调整    PgUp / PgDn 翻页    关闭后 Ctrl+F3 改键");
+  if (!opts_.touch_scale)
+    ImGui::TextDisabled(
+        "↑ ↓ 选择    ← → 调整    PgUp / PgDn 翻页    关闭后 Ctrl+F3 改键");
   // 仅复位当前分区。保留当前曲目的模式、难度，以及手动切换的窗口状态。
   if (ImGui::Button("恢复本页默认值")) {
     if (active == kGraphics) {
-      style = msaa = quality.aa = quality.scale = language = 0;
+      style = msaa = pipeline.aa = pipeline.scale = language = 0;
+      draft_render_percent_ = SceneQuality::kMaxPercent;
       dlc = true;
     } else if (active == kRhythm) {
       rhythm_display_ = {};
@@ -411,9 +456,13 @@ void Library::SettingsUi(Renderer& renderer) {
     auto_preview_ = automatic;
     SchedulePreview();
   }
-  // 新资源装配成功才提交。旧菜单不改动偏好，取消和失败都无需回写。
-  if (std::exchange(submit_settings_, false) && changed)
-    RequestAssetReload();
+  if (std::exchange(submit_settings_, false)) {
+    // 重挂会在成功后统一保存。只改分辨率时无须重读曲库。
+    if (changed)
+      RequestAssetReload();
+    else if (ApplyRenderPercent(&renderer) && save_options_)
+      save_options_();
+  }
 }
 
 void Library::DrawAssetReload() {
@@ -423,7 +472,8 @@ void Library::DrawAssetReload() {
                                                 IM_COL32(9, 15, 25, 255));
   ImGui::SetNextWindowPos({size.x * .5f, size.y * .5f}, ImGuiCond_Always,
                           {.5f, .5f});
-  ImGui::SetNextWindowSize({std::clamp(size.x - 32.f, 160.f, 410.f), 0});
+  const float width = 410.f * std::max(1.f, opts_.touch_scale);
+  ImGui::SetNextWindowSize({std::clamp(size.x - 32.f, 160.f, width), 0});
   constexpr auto flags =
       ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
       ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;

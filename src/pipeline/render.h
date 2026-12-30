@@ -16,7 +16,9 @@
 #include <imgui.h>
 
 #include "app/system_settings.h"
+#include "pipeline/imgui_bgfx.h"
 #include "pipeline/stage_bounds.h"
+#include "pipeline/texture.h"
 #include "resources/dsc.h"
 #include "scene/render_params.h"
 #include "scene/scene.h"
@@ -25,73 +27,6 @@ namespace anydiva {
 struct CastReuse;
 struct ViewCamera;
 class GeometryUpload;
-
-/// 独占 bgfx 纹理句柄。移动或交换后由目标对象负责释放。
-class Texture {
-  friend class GeometryUpload;
-  bgfx::TextureHandle handle_ = BGFX_INVALID_HANDLE;
-  int w_{}, h_{};
-  bgfx::TextureFormat::Enum format_ = bgfx::TextureFormat::Count;
-  /// 更新可写单层纹理，尺寸或格式变化时重建。空像素指针代表清除。
-  void UpdatePixels(int width, int height, const uint8_t* pixels,
-                    bgfx::TextureFormat::Enum type, int first = 0,
-                    int count = -1);
-
- public:
-  /// 仅在 bgfx 初始化后从主线程读取，工作线程按此快照选择舞台贴图层级。
-  static StageFormats NativeStageFormats();
-
-  /// 消耗后台已生成的 mip，交给 bgfx 后不再访问其像素。同步上传时传空指针。
-  void UploadMaterial(const SceneImage& image,
-                      std::vector<std::uint8_t>* prepared);
-
-  /// 在渲染线程归还句柄，空对象或已移动的对象可直接析构。
-  ~Texture() { Clear(); }
-
-  Texture() = default;
-  Texture(const Texture&) = delete;
-  Texture& operator=(const Texture&) = delete;
-  /// 接管句柄、尺寸和格式，使源对象失效。
-  Texture(Texture&& other) noexcept;
-  /// 用于 Live 无分配转移，保留纹理的格式及尺寸信息。
-  void swap(Texture& other) noexcept;
-  /// 释放句柄并复位尺寸，允许重复清理。
-  void Clear();
-
-  /// 上传紧密排列的 RGBA8 像素，bgfx 复制数据后调用方可复用源内存。
-  void Update(int width, int height, const uint8_t* rgba) {
-    UpdatePixels(width, height, rgba, bgfx::TextureFormat::RGBA8);
-  }
-
-  /// 按实际平面宽高上传一张 R8 纹理，适用于 I420 色度半分辨率。
-  void UpdatePlane(int width, int height, const uint8_t* bytes) {
-    UpdatePixels(width, height, bytes, bgfx::TextureFormat::R8);
-  }
-
-  /// 将普通场景图像当作可写 RGBA 纹理更新。
-  void Update(const SceneImage& image) {
-    Update(image.width, image.height, image.rgba.data());
-  }
-
-  /// 分帧上传 RGBA8 图块中的 [first, first+count) 行，整图传完之前不允许作为采样源。
-  void UpdateRows(const SceneImage& image, int first, int count);
-  /// 构建不可变材质的完整 mip 链。空数据表示预留给资源复用的槽位。
-  void UploadMaterial(const SceneImage& image);
-
-  /// 返回借用句柄，不移交所有权。
-  bgfx::TextureHandle Get() const { return handle_; }
-
-  /// 检查当前是否持有有效的 GPU 对象。
-  explicit operator bool() const { return bgfx::isValid(handle_); }
-
-  /// ImGui 约定零为无纹理，因此把 bgfx 下标加一。
-  ImTextureID Id() const { return ImTextureID(handle_.idx) + 1; }
-
-  /// 高位只选择字形着色器，低 16 位仍为可由 ImGui 合批的纹理句柄。
-  static constexpr ImTextureID kGlyphFlag = 0x80000u;
-
-  ImTextureID GlyphId() const { return Id() | kGlyphFlag; }
-};
 
 class Movie;
 
@@ -189,26 +124,24 @@ class Renderer {
   struct State;
   std::unique_ptr<State> state_;
   SDL_Window* window_{};
-  bgfx::ProgramHandle program_ = BGFX_INVALID_HANDLE;
+  ImGuiBgfx gui_;
   bgfx::ProgramHandle sprite_program_ = BGFX_INVALID_HANDLE;
-  bgfx::ProgramHandle lyric_program_ = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle sprite_mask_ = BGFX_INVALID_HANDLE,
                       sprite_rows_ = BGFX_INVALID_HANDLE;
   std::unique_ptr<Pipeline> pipeline_;
-  bgfx::UniformHandle sampler_ = BGFX_INVALID_HANDLE;
-  bgfx::UniformHandle material_ = BGFX_INVALID_HANDLE;
-  bgfx::VertexLayout ui_layout_;
-  Texture font_, white_;
+  Texture white_;
   int w_{}, h_{};
-  bool fullscreen_{};
-  /// 提交 ImGui 顶点、索引与裁剪区域，处理高 DPI 下的显示坐标换算。
-  void Gui(ImDrawData* data);
 
  public:
   /// 初始化所选后端。hidden 用于自动检查，font_path 可以为空以选择系统字体。
+  /// test_scale 仅供测试指定 1× 或 2×，默认使用 SDL 的实际像素大小。
   Renderer(const std::string& backend, bool hidden,
            const std::filesystem::path& font_path, int msaa, int width = 1280,
-           int height = 720);
+           int height = 720, int test_scale = 0);
+  /// 借用宿主的 SDL 窗口、ImGui 上下文和输入后端。Surface 重建时只需重建 GPU 会话。
+  Renderer(SDL_Window* window, const std::string& backend, int msaa = 0);
+  /// 宿主更新字形范围后，在 begin 前重新上传字体图集。
+  void UploadFonts();
   /// 先排空回读、销毁 ImGui 与 GPU 资源，再退出 bgfx 和 SDL。
   ~Renderer();
   /// 返回实际启动的后端名称，可能与自动选择参数不同。
@@ -219,6 +152,7 @@ class Renderer {
   /// 主线程毫秒数。bgfx 包含帧交换、驱动等待与异步读回收尾，不代表 GPU 时间。
   struct Submission {
     float gui{}, bgfx{};
+    uint32_t frame_id{};
   };
 
   /// 提交当前帧并返回两段实测耗时。非空 capture 是不含扩展名的 UTF-8 截图前缀。
@@ -229,6 +163,8 @@ class Renderer {
   void EndWarmup();
   /// 切换当前窗口的桌面全屏状态，保留播放时钟和 GPU 上下文。
   void ToggleFullscreen();
+  /// 读取 SDL 的实际状态，也能识别系统全屏按钮触发的切换。
+  bool IsFullscreen() const;
   /// 查询实际窗口状态，用于回滚尚未确认的显示模式。
   WindowChoice CurrentWindow() const;
   /// 只调整本程序的窗口。设备丢失或无法进入目标模式时返回 false，并尝试复原。
@@ -285,6 +221,9 @@ class Renderer {
                 const Texture& cpu, bool front);
 
  private:
+  bool OwnsWindow() const;
+  void Initialize(const std::string& backend, int msaa,
+                  const std::filesystem::path& font_path);
   /// view 绘制图块，composite 叠加到窗口。带乘色的演出批次在 composite 中依次直接绘制。
   void SubmitAet(AetLayer&, const std::vector<sprites::Draw>& draws,
                  uint16_t view, uint16_t composite, bool scene);

@@ -428,7 +428,8 @@ Preferences Parse(string_view input, string& extra) {
       else if (key == "windowHeight")
         p.system.window.height = Json::Integer(j.Number(), 0, 16384);
       else if (key == "renderPercent")
-        p.system.quality.percent = Json::Integer(j.Number(), 50, 100);
+        p.system.quality.percent = Json::Integer(
+            j.Number(), SceneQuality::kMinPercent, SceneQuality::kMaxPercent);
       else if (key == "shadowQuality")
         p.system.quality.shadow = Json::Integer(j.Number(), 0, 4);
       else if (key == "reflectionQuality")
@@ -598,7 +599,8 @@ string Encode(const Preferences& p, string_view extra) {
   integer(p.system.window.mode, 0, 2, "window mode");
   integer(p.system.window.width, 0, 16384, "window width");
   integer(p.system.window.height, 0, 16384, "window height");
-  integer(p.system.quality.percent, 50, 100, "render scale");
+  integer(p.system.quality.percent, SceneQuality::kMinPercent,
+          SceneQuality::kMaxPercent, "render scale");
   integer(p.system.quality.shadow, 0, 4, "shadow quality");
   integer(p.system.quality.reflection, 0, 4, "reflection quality");
   integer(p.aa, 0, 2, "AA");

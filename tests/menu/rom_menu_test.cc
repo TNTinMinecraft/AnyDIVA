@@ -1499,6 +1499,7 @@ void ExtendedResourceOptions(Rom& rom, Scores& scores,
   // Keyboard editing must use the AET-backed page and Esc must restore the
   // complete snapshot without writing a style change to preferences.
   auto cancel = MakeOptions(temporary, 832);
+  cancel.prefs->system.quality.percent = 76;
   const auto original_style = cancel.prefs->style;
   Library cancelled(rom, cancel, scores);
   cancelled.SetMenuFrame(0);
@@ -1507,9 +1508,13 @@ void ExtendedResourceOptions(Rom& rom, Scores& scores,
   cancel_menu.Key(SDLK_o);
   Check(cancel_menu.Page() == "options", "O did not open native options");
   cancel_menu.Key(SDLK_RIGHT);
+  for (int i = 0; i < menu_settings::kRenderPercent; ++i)
+    cancel_menu.Key(SDLK_DOWN);
+  cancel_menu.Key(SDLK_LEFT);
   cancel_menu.Key(SDLK_ESCAPE);
   cancelled.StorePreferences();
-  Check(cancel_menu.Page() == "songs" && cancel.prefs->style == original_style,
+  Check(cancel_menu.Page() == "songs" && cancel.prefs->style == original_style &&
+            cancel.prefs->system.quality.percent == 76,
         "Esc did not roll back the native options draft");
 
   // Enter commits the same keyboard edit while staying on the options page.
@@ -1519,24 +1524,31 @@ void ExtendedResourceOptions(Rom& rom, Scores& scores,
   RomMenu keyboard_menu(committed, true);
   keyboard_menu.Key(SDLK_o);
   keyboard_menu.Key(SDLK_RIGHT);
+  for (int i = 0; i < menu_settings::kRenderPercent; ++i)
+    keyboard_menu.Key(SDLK_DOWN);
+  keyboard_menu.Key(SDLK_LEFT);
   keyboard_menu.Key(SDLK_RETURN);
   committed.StorePreferences();
-  Check(keyboard_menu.Page() == "options" && keyboard.prefs->style == "ft",
+  Check(keyboard_menu.Page() == "options" && keyboard.prefs->style == "ft" &&
+            keyboard.prefs->system.quality.percent == 99,
         "Enter did not commit the native options draft");
 
   // The footer hit targets and right-click return share the resource page's
   // pointer path, so test both the commit button and the native back action.
   auto mouse = MakeOptions(temporary, 832);
+  mouse.prefs->system.quality.percent = 99;
   Library pointed(rom, mouse, scores);
   pointed.SetMenuFrame(0);
   RomMenu mouse_menu(pointed, true);
   screen.Frame(mouse_menu, {0, 0});
   mouse_menu.Key(SDLK_o);
   screen.Frame(mouse_menu, {0, 0});
-  screen.Click(mouse_menu, 1200, 230);   // row 0, right half -> Future Tone
-  screen.Click(mouse_menu, 1500, 1012);  // Enter
+  screen.Click(mouse_menu, 1200, 176);   // row 0, right half -> Future Tone
+  screen.Click(mouse_menu, 1330, 302);   // 99% -> 100%
+  screen.Click(mouse_menu, 1565, 1046);  // Enter
   pointed.StorePreferences();
-  Check(mouse_menu.Page() == "options" && mouse.prefs->style == "ft",
+  Check(mouse_menu.Page() == "options" && mouse.prefs->style == "ft" &&
+            mouse.prefs->system.quality.percent == 100,
         "Mouse did not commit the native options page");
 
   auto right = MakeOptions(temporary, 832);

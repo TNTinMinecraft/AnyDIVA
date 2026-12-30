@@ -12,18 +12,6 @@
 
 #include <SDL.h>
 
-namespace anydiva {
-/// 播放器计时和同一音频流的实际 SDL 出队时间并行观测，不暴露 PCM。
-struct AudioMixProbe {
-  static double QueuePosition(const Audio& audio) {
-    return audio.Duration() -
-           SDL_GetQueuedAudioSize(audio.device_) / (4. * audio.rate_);
-  }
-
-  static int Rate(const Audio& audio) { return audio.rate_; }
-};
-}  // namespace anydiva
-
 namespace {
 using namespace anydiva;
 
@@ -38,7 +26,7 @@ void Run(const fs::path& path, const fs::path& csv, int fps, int count) {
   std::ofstream out(csv);
   out.exceptions(std::ios::badbit | std::ios::failbit);
   out << std::setprecision(15) << "frame,wall,queued,player\n";
-  std::cout << SDL_GetCurrentAudioDriver() << " rate=" << AudioMixProbe::Rate(a)
+  std::cout << SDL_GetCurrentAudioDriver() << " rate=" << a.SampleRate()
             << '\n';
   const auto start = Clock::now();
   a.Pause(false);
@@ -56,8 +44,8 @@ void Run(const fs::path& path, const fs::path& csv, int fps, int count) {
     const auto wall =
         std::chrono::duration<double>(Clock::now() - start).count();
     const auto sample = a.Time();
-    out << i << ',' << wall << ',' << AudioMixProbe::QueuePosition(a) << ','
-        << sample << '\n';
+    out << i << ',' << wall << ',' << a.OutputPosition() << ',' << sample
+        << '\n';
   }
   a.Pause(true);
 }

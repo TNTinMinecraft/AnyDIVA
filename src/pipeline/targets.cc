@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include "pipeline/state.h"
+#include "platform/native_window.h"
 
 namespace anydiva::pipeline_detail {
 namespace {
@@ -132,23 +133,15 @@ Pipeline::Impl::~Impl() {
 }
 
 void Pipeline::Impl::Resize(int width, int height, int samples) {
-  int nw = std::max(1, std::min(width, height * 16 / 9)),
-      nh = std::max(1, std::min(height, width * 9 / 16));
-  x = (width - nw) / 2;
-  y = (height - nh) / 2;
+  const auto area = platform::ContentViewport(width, height);
+  const int nw = area.width, nh = area.height;
+  x = area.x;
+  y = area.y;
   // Bound the extra HDR and multisample allocations on large desktops.
   int next = opt.scale;
   const int limit = bgfx::getCaps()->limits.maxTextureSize;
-  // 渲染比例只用于三维场景，菜单、谱面与字幕仍按窗口的原始尺寸合成。
-  const int percent = std::clamp(opt.quality.percent, 50, 100);
-  auto scaled = [&](int n) {
-    const int pixels = std::max(1, (n * (next + 2) * percent + 100) / 200);
-    // 原版 4A20D1 将常规场景目标向上对齐到 16；字幕与输出仍用原始窗口。
-    // 自定义超采样走面积积分，保留 1.5 和 2 倍的精确采样窗口。
-    if (!next && percent == 100 && pixels <= limit - 15)
-      return (pixels + 15) & ~15;
-    return pixels;
-  };
+  // 100% 且超采样为 1x 时逐像素对应视口，避免 1080 行先补到 1088 再缩回。
+  auto scaled = [&](int n) { return opt.quality.RenderPixels(n, next); };
   while (next && (scaled(nw) > limit || scaled(nh) > limit ||
                   int64_t(scaled(nw)) * scaled(nh) * (80 + 20 * samples) >
                       1600ll * 1024 * 1024))
@@ -161,6 +154,10 @@ void Pipeline::Impl::Resize(int width, int height, int samples) {
   out_h = nh;
   w = scaled(nw);
   h = scaled(nh);
+#ifdef __ANDROID__
+  SDL_Log("3D scene %dx%d -> viewport %dx%d (%d%%, SSAA %.1fx)", w, h,
+          out_w, out_h, opt.quality.percent, 1. + scale * .5);
+#endif
   requested = msaa = samples;
   held_pixel = false;
   exposure_history.valid = false;

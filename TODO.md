@@ -36,7 +36,7 @@
 - [x] 完成 `ANYDIVA_DESKTOP=OFF` 的 CPU 核心构建和 64 项单元测试回归（当前工具链为 Windows MinGW）
 - [x] 让播放器与独立探针共用 SDL2 窗口适配和 bgfx 后端选择，接入原生 Wayland 句柄
 - [x] 在 Windows 验证 Noop、D3D11 和自动选择的 D3D12 探针各提交 3 帧
-- [ ] 在至少一个非 Windows 桌面环境完成 SDL2/bgfx 启动探针
+- [x] 在 macOS Cocoa 上通过 SDL2/bgfx 的 Noop、Metal 和自动后端启动探针
 - [x] 将 KKdLib 归档读取接入只读 AssetInput，去掉 Windows 文件接口和 MSVC 迭代器依赖
 - [x] 为 FArc、FArC、FARC 补跨平台夹具，对照 Windows 的 7,594 个归档及独立的 CPK 挂载
 - [x] 隔离 x86 编译选项，在 WSL2 Ubuntu 实测通用实现，64 项单测及 7 项解包 ROM 集成通过
@@ -44,14 +44,24 @@
 
 ## 跨平台第二阶段
 
-- [ ] 在 Apple Silicon Mac 上运行 `macos-core`，核查 dyld、Application Support 和原子替换，再用完整桌面构建检查 AppKit 选择与取消、Retina 和 Metal
-- [ ] 在 ARM64 Android 设备运行[预设的 12 个测试](docs/cross-platform.md#android-arm64-核心)，验证存储、计时、转码、分页和摘要
+- [x] 在 Apple Silicon Mac 上通过核心 67 项和桌面 72 项单测，检查 dyld、Application Support、原子替换和 AppKit 选择与取消
+- [x] 生成本机签名的 macOS 应用包，通过 [14 项 Metal 检查](docs/cross-platform.md#使用本机-cpk-回归)，包括 12 项真实 CPK 检查及倍率、全屏两项探针
+- [x] 在 1× 会话下用 Metal 实测 1× → 2× → 1× 交换链重置、鼠标命中及裁剪回读，并在 2560×1440 下验证换装
+- [x] 使用本机 CPK 以正常音量完整播放窗口模式下的 PV600、PV002 和全屏模式下的 PV001，逐帧对照 SDL 出队、显示提交和 Metal 呈现时间
+- [x] 根据 Metal 呈现回调调整全屏取样时机，保留 60 Hz 上限、垂直同步与三缓冲，PV001 全屏平均 59.91 FPS，估计画面滞后中位数 28.08 毫秒
+- [x] 统一桌面全屏时的 16∶9 绘制画幅和鼠标坐标，在实际 CPK 菜单上验证 1× 与模拟 2× 全屏、还原窗口后的点击
+- [ ] 验证原生 2× Retina、不同缩放倍率显示器间的窗口移动及音频设备热切换
+- [x] 在 ARM64 Android 设备运行[预设的 12 个测试](docs/cross-platform.md#android-arm64-核心)，验证存储、计时、转码、分页和摘要
 - [x] 将偏好、成绩和自绘衣服接到[同一套原子保存逻辑](src/platform/atomic_file.cc)，保留并发写入和失败恢复检查
 - [x] 分离只读安装目录与[可写数据目录](docs/cross-platform.md#数据目录和平台接口)，支持 macOS Application Support 和 Android 宿主传入私有目录
 - [x] 统一资源目录的重定向检测，保留符号链接和 Windows 联接点保护
 - [x] 将目录选择从业务代码拆出，接入 macOS 目录选择器并明确无窗口行为
 - [x] 解耦播放计时和进程内存统计，检查 Linux 实现和 Windows 原版菜单重载
-- [ ] 接入 Android 应用生命周期、文档 URI 和窗口重建
+- [x] 在 [Android 测试 APK](docs/android-rom.md) 通过文档 URI 只读挂载 CPK，早期版本已实机核对曲库、语言和 DLC 重载
+- [x] 用 SDLActivity、SDL2 和 bgfx（OpenGL ES）接入 Android 原生窗口，以 C++ ImGui 触控曲库替换临时 Kotlin 界面
+- [x] 实机验证 Android 触控曲库、系统选目录返回和前后台切换后的画面恢复
+- [x] 在 Android 复用 Library、RomMenu 和完整 3D 渲染器，真机验证 PV001 和 PV600 的实时演出、歌词与 OGG 音频
+- [ ] 适配 Android 节奏演奏触控、VP9 视频层和后台恢复播放进度
 - [x] 移除 CPK 读取器及校验工具的 Windows CNG 依赖，CMake 锁定 Mbed TLS 3.6.8，校验离线构建和安装许可
 - [x] 增加无需 ROM 的 CPK 分页回归，检查尾页、非顺序读取和错误恢复，Linux 核心 65/65、解包 ROM 7/7
 - [x] [核对 Windows 和 Ubuntu 的原始四包](docs/cross-platform.md#验证进度)，17,726 个成员、59,984 次定位和 18 组语言及 DLC 路由均与历史结果一致

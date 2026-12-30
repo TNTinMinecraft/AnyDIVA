@@ -1,18 +1,23 @@
 #include "player/player.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+
+#include <imgui_internal.h>
+#endif
+
 #include <chrono>
 #include <future>
 #include <iostream>
 #include <utility>
 #include <vector>
 
-#include <imgui_impl_sdl2.h>
-
 #include "app/input.h"
 #include "gameplay/hud.h"
 #include "gameplay/rhythm.h"
 #include "media/hitsound.h"
 #include "pipeline/pipeline.h"
+#include "platform/window_input.h"
 #include "player/branch.h"
 #include "player/capture.h"
 #include "player/checks.h"
@@ -26,10 +31,11 @@ namespace anydiva {
 namespace {
 using player::Show;
 
-// 一次启动只有一个桌面会话。Renderer 先于曲库和演出构造，最后释放 bgfx 和 SDL。
+// 宿主持有 Renderer。曲库和演出都必须在对应窗口的 GPU 资源释放前销毁。
 class Session {
   Options opts_;
-  Renderer renderer_;
+  Renderer& renderer_;
+  PlayerExit exit_ = PlayerExit::kQuit;
   Input input_;
   player::LibraryHost catalog_;
   player::FrameCapture captures_;
@@ -58,10 +64,9 @@ class Session {
 
  public:
   // 用户的渲染选项优先于配置文件，输入绑定交由 Input 做冲突检查。
-  Session(Rom source, const Options& options)
+  Session(Rom source, const Options& options, Renderer& renderer)
       : opts_(options),
-        renderer_(opts_.backend, opts_.check, opts_.font, opts_.msaa,
-                  opts_.width, opts_.height),
+        renderer_(renderer),
         catalog_(std::move(source), opts_),
         captures_(opts_) {
     // 主线程只查询一次设备能力。后续换装、分支和切场沿用这份会话快照。
@@ -79,7 +84,8 @@ class Session {
       if (!opts_.check) {
         auto& system = opts_.prefs->system;
         renderer_.Graphics().Settings().quality = system.quality;
-        if (!opts_.explicit_resolution && system.window.display >= 0 &&
+        if (!opts_.fullscreen && !opts_.explicit_resolution &&
+            system.window.display >= 0 &&
             !renderer_.ChangeWindow(system.window))
           catalog_->menu.error = "显示设备或分辨率已不可用，已恢复当前窗口";
       }
@@ -89,33 +95,44 @@ class Session {
       mapping.buttons = opts_.prefs->buttons;
       input_.SetMapping(mapping);
     }
+    if (opts_.fullscreen) {
+      renderer_.ToggleFullscreen();
+      if (renderer_.CurrentWindow().mode != 1)
+        throw std::runtime_error("Cannot enter desktop fullscreen");
+    }
   }
 
   // 窗口检查使用和正式播放相同的资源及渲染器，不进入持久化设置的路径。
-  int Loop() {
+  PlayerExit Loop() {
+#ifndef __ANDROID__
     if (opts_.action == "--check-reload") {
       player::TestReload(catalog_, opts_, renderer_);
-      return 0;
+      return exit_;
     }
     if (opts_.action == "--check-branch") {
       player::TestBranch(catalog_->rom, opts_, renderer_, catalog_->scores);
-      return 0;
+      return exit_;
     }
     if (opts_.action == "--check-live") {
       player::TestLive(catalog_->rom, opts_, renderer_, catalog_->menu,
                        catalog_->scores, input_);
-      return 0;
+      return exit_;
     }
     if (opts_.action == "--check-controls") {
       player::TestControls(catalog_->rom, opts_, renderer_, catalog_->menu,
                            catalog_->scores);
-      return 0;
+      return exit_;
+    }
+    if (opts_.action == "--check-fullscreen-menu") {
+      player::TestFullscreenMenu(renderer_, catalog_->menu);
+      return exit_;
     }
     if (opts_.action == "--check-menu" || opts_.action == "--check-flow") {
       player::TestMenuFlow(catalog_->rom, opts_, renderer_, catalog_->menu,
                            catalog_->scores, opts_.action == "--check-flow");
-      return 0;
+      return exit_;
     }
+#endif
     if (opts_.prefs && !opts_.prefs->error.empty())
       catalog_->menu.error = "设置文件已保留  " + opts_.prefs->error;
     if (opts_.check && !catalog_->menu.error.empty())
@@ -126,17 +143,33 @@ class Session {
       // 分阶段物理每次主画面派发积分一步。先按原版 60 Hz 上限等待，再采样
       // 输入和媒体时钟，避免高刷屏多发物理步。离线、载入和暂停各有独立时钟。
       const bool paced = Playing();
-      if (paced)
+      if (paced) {
         pacer_.Wait();
-      else
+#ifdef ANYDIVA_METAL_PRESENT
+        if (captures_.Pace(renderer_.IsFullscreen())) {
+          // 仍从真正开始取样的时刻算下一拍，不追补短帧。
+          pacer_.Reset();
+          pacer_.Wait();
+        }
+#endif
+      } else {
         pacer_.Reset();
+#ifdef ANYDIVA_METAL_PRESENT
+        captures_.StopPacing();
+#endif
+      }
       Events();
       if (catalog_->menu.quit)
         break;
       Update();
+      if (opts_.trace_sync && show_ && show_->finished) {
+        captures_.FinishSync(*show_);
+        completed = true;
+        break;
+      }
       if (!renderer_.begin()) {
         pacer_.Reset();
-        if (opts_.trace_frames && show_)
+        if (opts_.Tracing() && show_)
           throw std::runtime_error("Live trace lost drawable window");
         SDL_Delay(50);
         continue;
@@ -145,6 +178,16 @@ class Session {
         completed = true;
         break;
       }
+#ifdef __ANDROID__
+      const bool keyboard = ImGui::GetIO().WantTextInput;
+      if (keyboard != editing_) {
+        editing_ = keyboard;
+        if (keyboard)
+          SDL_StartTextInput();
+        else
+          SDL_StopTextInput();
+      }
+#endif
       if (opts_.backend == "noop")
         SDL_Delay(8);
     }
@@ -158,10 +201,10 @@ class Session {
     branch_.Reset();
     if (show_)
       KeepPlaybackSettings();
-    if (opts_.trace_frames && !completed)
+    if (opts_.Tracing() && !completed)
       throw std::runtime_error("Live trace was interrupted");
     Save();
-    return 0;
+    return exit_;
   }
 
  private:
@@ -177,6 +220,10 @@ class Session {
     using Result = player::LibraryHost::Result;
     const auto result = catalog_.Update();
     if (result == Result::kCommitted) {
+      renderer_.Graphics().Settings().quality.percent =
+          catalog_->menu.RenderPercent();
+      if (opts_.assets_loaded)
+        opts_.assets_loaded(catalog_->rom);
       BindMenu();
       DropPlayInput();
       input_.SetArcadeController(catalog_->menu.ArcadeController(),
@@ -242,6 +289,9 @@ class Session {
       show_->reset_input = false;
   }
 
+#ifdef __ANDROID__
+  bool editing_{};
+#endif
   // SDL 原事件先交给 ImGui，再按当前菜单或演出上下文映射为标准按键。
   void Events() {
     // 上一轮 ImGui 可能已经排队一首歌。即使同一批事件中又获得焦点，也保留这次失焦。
@@ -252,7 +302,36 @@ class Session {
       DropPlayInput();
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
-      ImGui_ImplSDL2_ProcessEvent(&event);
+#ifdef __ANDROID__
+      if (event.type == SDL_APP_WILLENTERBACKGROUND ||
+          event.type == SDL_APP_TERMINATING || event.type == SDL_QUIT ||
+          (event.type == SDL_USEREVENT && event.user.code)) {
+        if (event.type == SDL_APP_WILLENTERBACKGROUND)
+          exit_ = PlayerExit::kBackground;
+        if (event.type == SDL_USEREVENT)
+          exit_ = PlayerExit::kDirectory;
+        KeepPaused();
+        catalog_->menu.quit = true;
+        return;
+      }
+      if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) &&
+          event.key.keysym.sym == SDLK_AC_BACK) {
+        event.key.keysym.sym = SDLK_ESCAPE;
+        event.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
+        if (editing_) {
+          ImGui::ClearActiveID();
+          SDL_StopTextInput();
+          continue;
+        }
+        if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) &&
+            !ImGui::GetTopMostPopupModal()) {
+          ImGui::ClosePopupToLevel(0, true);
+          continue;
+        }
+      }
+#endif
+      if (!opts_.trace_sync)
+        platform::ProcessUiEvent(event);
       if (event.type == SDL_QUIT) {
         if (IsLoading())
           load_info_->Cancel();
@@ -274,6 +353,15 @@ class Session {
       if (event.type == SDL_AUDIODEVICEADDED && !event.adevice.iscapture &&
           !show_ && !IsLoading())
         catalog_->menu.AudioAdded();
+      // 整曲诊断只接受退出和设备事件，切换到其他应用不应暂停测量。
+      if (opts_.trace_sync) {
+        if ((event.type == SDL_KEYDOWN &&
+             event.key.keysym.sym == SDLK_ESCAPE) ||
+            (event.type == SDL_WINDOWEVENT &&
+             event.window.event == SDL_WINDOWEVENT_CLOSE))
+          catalog_->menu.quit = true;
+        continue;
+      }
       if (event.type == SDL_WINDOWEVENT &&
           event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
         catalog_->menu.PauseGallery();
@@ -293,6 +381,10 @@ class Session {
       if (input_.Opened())
         KeepPaused();
     }
+#ifdef __ANDROID__
+    if (editing_ && !SDL_IsTextInputActive())
+      ImGui::ClearActiveID();
+#endif
     // 每轮取走一次边沿，包括菜单与读盘。不能让确认选曲或恢复键落到待判组。
     const auto sample = input_.TakeRhythmInput();
     if (!IsLoading() && show_ &&
@@ -340,6 +432,11 @@ class Session {
 
   // 完成结算或分支切换。先销毁旧舞台以释放显存，再请求下一首或重载同一首。
   std::optional<Request> LeaveShow() {
+#ifdef __ANDROID__
+    __android_log_print(
+        ANDROID_LOG_INFO, "AnyDIVA", "PV%d -> menu, time=%.3fs audible=%d",
+        show_->request.song.id, show_->audio->Time(), show_->audio->Audible());
+#endif
     const bool next = show_->request.playlist && show_->finished;
     std::optional<Request> reload;
     if (!show_->leave && show_->branch_request) {
@@ -398,7 +495,8 @@ class Session {
       catalog_->menu.error = "PV" + std::to_string(load_info_->pv) + "  " +
                              ShowLoad::kNames[load_info_->phase.load()] + "  " +
                              error.what();
-      std::cerr << catalog_->menu.error << '\n';
+      SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s",
+                   catalog_->menu.error.c_str());
     }
     uploading_.reset();
     resume_.reset();
@@ -433,7 +531,7 @@ class Session {
         uploading_.reset();
       }
     } catch (const std::exception& error) {
-      if (opts_.check || opts_.trace_frames)
+      if (opts_.check || opts_.Tracing())
         throw;
       DiscardLoad(error);
     }
@@ -450,12 +548,20 @@ class Session {
       show_ =
           uploading_->TakeOpening(paused_on_load_ || input_.BlocksPlayback());
       uploading_.reset();
+#ifdef __ANDROID__
+      const char* driver = SDL_GetCurrentAudioDriver();
+      __android_log_print(ANDROID_LOG_INFO, "AnyDIVA",
+                          "PV%d started, audio=%s %d Hz audible=%d paused=%d",
+                          show_->request.song.id, driver ? driver : "none",
+                          show_->audio->SampleRate(), show_->audio->Audible(),
+                          show_->audio->Paused());
+#endif
       return false;
     } catch (const std::exception& error) {
       renderer_.LoadingBackground();
       DiscardLoad(error);
       renderer_.end();
-      if (opts_.trace_frames)
+      if (opts_.Tracing())
         throw;
       return true;
     }
@@ -516,7 +622,9 @@ class Session {
             Save();
         }
       }
-      if (opts_.trace_frames && (show_->leave || show_->branch_request))
+      if (opts_.trace_sync && show_->finished)
+        return;  // 保留自然结束的演出，写出最后一个实际提交帧。
+      if (opts_.Tracing() && (show_->leave || show_->branch_request))
         throw std::runtime_error("Live trace stopped before requested count");
       if (show_->leave || show_->branch_request)
         request = LeaveShow();
@@ -557,7 +665,7 @@ class Session {
         show_->LiveFrame(renderer_, catalog_->scores, time, catalog_->menu,
                          catalog_->rom);
       } catch (const std::exception& ex) {
-        if (opts_.check || opts_.trace_frames)
+        if (opts_.check || opts_.Tracing())
           throw;
         catalog_->menu.error = ex.what();
         show_->leave = true;
@@ -566,6 +674,12 @@ class Session {
       catalog_->menu.Draw(renderer_);
     }
     input_.Draw();
+#ifdef __ANDROID__
+    auto& io = ImGui::GetIO();
+    if (io.MouseSource == ImGuiMouseSource_TouchScreen &&
+        ImGui::IsMouseReleased(0))
+      io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+#endif
     const int pv = opts_.pv ? opts_.pv : catalog_->rom.songs.front().id;
     return captures_.Submit(renderer_, show_.get(), pv, time);
   }
@@ -597,7 +711,15 @@ class Session {
 };
 }  // namespace
 
+PlayerExit RunPlayer(Rom rom, const Options& opts, Renderer& renderer) {
+  return Session(std::move(rom), opts, renderer).Loop();
+}
+
 int Run(Rom rom, const Options& opts) {
-  return Session(std::move(rom), opts).Loop();
+  Renderer renderer(
+      opts.backend, opts.check && opts.action != "--check-fullscreen-menu",
+      opts.font, opts.msaa, opts.width, opts.height, opts.test_scale);
+  RunPlayer(std::move(rom), opts, renderer);
+  return 0;
 }
 }  // namespace anydiva

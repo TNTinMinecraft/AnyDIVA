@@ -3,11 +3,16 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef __APPLE__
+#include <SDL.h>
+#endif
+
 #include "actors/shirt.h"
 #include "app/arguments.h"
 #include "app/preferences.h"
 #include "app/startup.h"
 #include "debug/audit.h"
+#include "platform/directory_picker.h"
 #include "platform/platform.h"
 
 namespace anydiva {
@@ -33,18 +38,30 @@ std::string MissingAssets(const FilteredSong& song) {
   return result;
 }
 
-// 对话框在主线程打开。取消选择时直接返回，保留旧偏好与当前目录。
-bool SelectLibrary(Launch& request) {
-  auto selected = ChooseRomDirectory(request.options.rom);
-  if (!selected)
-    return false;
-  request.choose_rom = request.explicit_rom = true;
-  request.options.rom = *selected;
-  return true;
+bool MountLibrary(Launch& request, Rom& library, bool no_arguments) {
+#ifdef __APPLE__
+  if (no_arguments || request.choose_rom) {
+    // 让 SDL 首先注册 Cocoa 应用，保留菜单栏和 Cmd+Q 的退出确认。
+    SDL_SetMainReady();
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) < 0)
+      throw std::runtime_error(SDL_GetError());
+
+    struct PanelVideo {
+      ~PanelVideo() { SDL_QuitSubSystem(SDL_INIT_VIDEO); }
+    } video;
+
+    StartupDialogs dialogs;
+    dialogs.retry = [](const char* reason) {
+      std::cerr << "AnyDIVA: " << reason << '\n';
+      return platform::RetryRomDirectory(reason);
+    };
+    return MountStartupLibrary(request, library, dialogs);
+  }
+#endif
+  return MountStartupLibrary(request, library);
 }
 
-// 只在显式 --choose-rom 时弹出目录选择器。其他路径错误交由顶层统一记录并返回。
-int Start(Launch request, fs::path& log_dir) {
+int Start(Launch request, bool no_arguments, fs::path& log_dir) {
   if (request.help || request.version) {
     PrintUsage(std::cout, request.version);
     return 0;
@@ -60,17 +77,11 @@ int Start(Launch request, fs::path& log_dir) {
   if (!prefs->error.empty())
     std::cerr << "preferences.json: " << prefs->error << '\n';
   request.ApplyPreferences(prefs);
-  if (request.choose_rom && !SelectLibrary(request))
+  Rom library;
+  if (!MountLibrary(request, library, no_arguments))
     return 0;
-  // 保存命令行选定的入口。临时关闭模组时 source 可能落到该目录的 rom 子目录，
-  // 若持久化这个内部路径，下次启动就会遗漏与 rom 同级的 config.toml 和 mods。
-  const auto selected_root = o.rom;
-  auto library = OpenLibrary(o, request.explicit_rom);
   log_dir = data;
   SetShirtDirectory(data / "shirts");
-  // 未指定路径时保持相对配置或空值，移动便携目录后仍然有效。
-  if (o.prefs && request.explicit_rom)
-    o.prefs->rom_path = fs::absolute(selected_root).lexically_normal();
   if (library.mount)
     std::cout << "Assets: " << library.mount->Summary() << ", "
               << library.songs.size() << " songs\n";
@@ -120,7 +131,7 @@ int Start(Launch request, fs::path& log_dir) {
   ValidateOutput(o.output, library.source, o.home);
   if (request.Interactive())
     fs::create_directories(data);
-  if (o.check || o.trace_frames || !o.action.empty())
+  if (o.check || o.Tracing() || !o.action.empty())
     fs::create_directories(o.output);
   if (!o.action.empty() && !DesktopCheck(o.action))
     return Audit(library, o.output, o.action, o.pv, o.branch);
@@ -137,7 +148,8 @@ int main(int argc, char** argv) {
     anydiva::platform::ConfigureConsoleUtf8();
     const auto home = anydiva::platform::ExecutableDirectory(argc, argv);
     auto args = anydiva::platform::CommandLineUtf8(argc, argv);
-    return anydiva::Start(anydiva::Launch::Parse(args, home), log_dir);
+    return anydiva::Start(anydiva::Launch::Parse(args, home), args.size() == 1,
+                          log_dir);
   } catch (const std::exception& e) {
     std::cerr << "AnyDIVA: " << e.what() << '\n';
     if (!log_dir.empty()) {

@@ -38,6 +38,7 @@ class Audio {
   Clock::time_point start_;
   /// 播放时读取设备队列或单调时钟，返回相对曲首的秒数。
   double Cursor() const;
+  double DeviceCursor() const;
   /// 仅在设备已暂停时调用。SDL 复制交错样本，入队失败时抛出设备错误。
   void Queue(std::span<const int16_t> samples) const;
   /// 先冻结设备再读取游标，仅重排当前位置之后的样本。失败时从该游标继续静音计时。
@@ -61,6 +62,10 @@ class Audio {
 
   /// 播放时刻相对曲首的秒数，倒计时为负，暂停后冻结。
   double Time() const;
+
+  /// 原始 SDL 输出游标，未经过帧间插值。诊断时设备丢失必须中止，不能回退到墙钟。
+  double OutputPosition() const;
+  int SampleRate() const { return rate_; }
 
   /// 暂停状态独立于设备是否存在。
   bool Paused() const { return !playing_; }

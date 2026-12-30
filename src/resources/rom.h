@@ -16,6 +16,7 @@
 namespace anydiva {
 struct AssetOptions;
 class AssetMount;
+class CpkFiles;
 
 using SlotNames = std::map<int, std::string>;
 using TableRow = std::map<std::string, std::string>;
@@ -212,9 +213,14 @@ struct Rom {
 
   /// 接收 rom 目录或其父目录，加载主表并按顺序叠加补丁、DLC 索引。
   static Rom Open(const std::filesystem::path& path);
-  /// 可选 CPK 和模组。source 始终为磁盘目录，root 仅用于本次资源查询。
+  /// 可选 CPK 和模组。source 为磁盘目录，root 仅用于本次资源查询。
   static Rom Open(const std::filesystem::path& path,
                   const AssetOptions& options);
+#ifndef _WIN32
+  /// 文档描述符挂载没有磁盘目录，source 留空。
+  static Rom Open(std::shared_ptr<const CpkFiles> files,
+                  const AssetOptions& options);
+#endif
   std::filesystem::path source;
   std::shared_ptr<AssetMount> mount;
   /// 按 PV 编号查曲目，找不到时返回空指针。
@@ -263,6 +269,8 @@ struct Rom {
   std::map<int, AuthEntry> clips_;
   std::map<std::string, std::vector<int>, std::less<>> auth_categories_;
 
+  /// 各种资源来源经挂载后使用同一份曲库索引和 DLC 过滤逻辑。
+  void BuildIndexes(const AssetOptions& options, bool packed);
   /// 合并曲目表，建立默认谱面、角色和场次映射。
   void IndexSongs(std::string_view language, bool filter_unplayable);
   /// 读取单个舞台表，完整校验后再合并记录。

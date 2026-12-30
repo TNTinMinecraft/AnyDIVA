@@ -20,7 +20,7 @@ struct Launch {
   /// 非交互入口只读挂载参数，不接收玩家偏好指针，也不写入配置和存档。
   bool Interactive() const {
     return asset_query.empty() && !help && !version && !options.check &&
-           !options.trace_frames && options.action.empty();
+           !options.Tracing() && options.action.empty();
   }
 
   /// 只应用没有在命令行指定的字段，保留用户显式指定的零值和默认值。

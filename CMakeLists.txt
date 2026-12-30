@@ -6,6 +6,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(ANDROID)
   # NDK 默认只生成可链接进应用的核心。交叉编译预设会显式启用设备测试。
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  option(ANYDIVA_ANDROID_CATALOG "Build the Android SDL2 player" OFF)
   option(BUILD_TESTING "Build device test executables" OFF)
   option(ANYDIVA_DESKTOP "Build the SDL2 + bgfx desktop player" OFF)
 endif()
@@ -61,30 +62,61 @@ if(WIN32)
   target_link_libraries(diva_core PRIVATE shell32 psapi)
   target_compile_definitions(diva_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
-if(ANYDIVA_DESKTOP AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-  enable_language(OBJCXX)
-endif()
-if(ANYDIVA_DESKTOP)
-  include(cmake/Vpx.cmake)
+if(ANYDIVA_DESKTOP OR (ANDROID AND ANYDIVA_ANDROID_CATALOG))
   include(cmake/DesktopGraphics.cmake)
-  FetchContent_MakeAvailable(imgui stb)
+  FetchContent_MakeAvailable(imgui)
   set(ui "${imgui_SOURCE_DIR}")
   add_library(diva_ui STATIC ${ui}/imgui.cpp ${ui}/imgui_draw.cpp ${ui}/imgui_tables.cpp
-    ${ui}/imgui_widgets.cpp ${ui}/backends/imgui_impl_sdl2.cpp "${stb_SOURCE_DIR}/stb_vorbis.c")
-  target_include_directories(diva_ui PUBLIC ${ui} ${ui}/backends "${stb_SOURCE_DIR}")
+    ${ui}/imgui_widgets.cpp ${ui}/backends/imgui_impl_sdl2.cpp)
+  target_include_directories(diva_ui PUBLIC ${ui} ${ui}/backends)
   target_link_libraries(diva_ui PUBLIC SDL2::SDL2-static)
-
-  # 图形、解码、输入和交互层。上传对象的生命周期受 Renderer 约束。
+  FetchContent_MakeAvailable(stb)
+  target_sources(diva_ui PRIVATE "${stb_SOURCE_DIR}/stb_vorbis.c")
+  target_include_directories(diva_ui PUBLIC "${stb_SOURCE_DIR}")
+  # 两个宿主共用同一份图形、菜单、音频和播放器源码。
   add_library(diva_desktop STATIC)
-  target_link_libraries(diva_desktop PUBLIC diva_core diva_ui diva_window bx vpx)
+  target_link_libraries(diva_desktop PUBLIC diva_core diva_ui diva_window bx)
   include(cmake/Shaders.cmake)
+  if(ANDROID)
+    target_compile_definitions(diva_desktop PRIVATE ANYDIVA_NO_VPX=1)
+  endif()
+endif()
+
+if(ANYDIVA_DESKTOP)
+  include(cmake/Vpx.cmake)
+  target_link_libraries(diva_desktop PUBLIC vpx)
+  if(TARGET desktop_probe)
+    target_link_libraries(desktop_probe PRIVATE diva_ui diva_standard)
+    target_compile_definitions(desktop_probe PRIVATE ANYDIVA_PROBE_IMGUI)
+  endif()
+
+  include(cmake/MetalPresent.cmake)
   add_executable(AnyDIVA)
   # 独立编译实机检查入口，保留发行版 --check-* 命令和正式输入、渲染路径。
   target_sources(AnyDIVA PRIVATE
-    tests/player/reload.cc tests/player/controls.cc tests/player/live.cc tests/player/menu_flow.cc tests/player/branch.cc)
+    tests/player/reload.cc tests/player/controls.cc tests/player/live.cc tests/player/menu_flow.cc
+    tests/player/fullscreen_menu.cc tests/player/branch.cc)
   target_link_libraries(AnyDIVA PRIVATE diva_desktop)
   set_target_properties(AnyDIVA PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-  install(TARGETS AnyDIVA RUNTIME DESTINATION .)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set_target_properties(AnyDIVA PROPERTIES
+      MACOSX_BUNDLE TRUE
+      MACOSX_BUNDLE_BUNDLE_NAME AnyDIVA
+      MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.TNTinMinecraft.AnyDIVA"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in")
+    # Ninja 下链接器只签名 Mach-O，需将 Info.plist 一并纳入本机临时签名。
+    if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+      find_program(ANYDIVA_CODESIGN codesign REQUIRED)
+      set_property(TARGET AnyDIVA APPEND PROPERTY LINK_DEPENDS
+        "$<TARGET_BUNDLE_CONTENT_DIR:AnyDIVA>/Info.plist")
+      add_custom_command(TARGET AnyDIVA POST_BUILD
+        COMMAND "${ANYDIVA_CODESIGN}" --force --sign - --timestamp=none "$<TARGET_BUNDLE_DIR:AnyDIVA>"
+        VERBATIM)
+    endif()
+  endif()
+  install(TARGETS AnyDIVA RUNTIME DESTINATION . BUNDLE DESTINATION .)
   # 只分发示例，更新安装时不能覆盖现有配置和成绩。
   install(FILES preferences.example.json DESTINATION .)
   foreach(lib IN ITEMS bgfx bx bimg)
@@ -105,6 +137,22 @@ if(ANYDIVA_DESKTOP)
   if(EXISTS "${ZLIB_CMAKE_ROOT}/share/licenses/zlib/LICENSE")
     install(FILES "${ZLIB_CMAKE_ROOT}/share/licenses/zlib/LICENSE" DESTINATION licenses RENAME zlib.txt)
   endif()
+endif()
+
+if(ANDROID AND ANYDIVA_ANDROID_CATALOG)
+  # 与固定版本的 SDL 一起编译，确保私有窗口结构使用完全相同的配置。
+  set(surface_bridge "${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/cpp/sdl_surface.c")
+  target_sources(SDL2-static PRIVATE "${surface_bridge}")
+  set_source_files_properties("${surface_bridge}" TARGET_DIRECTORY SDL2-static
+    PROPERTIES INCLUDE_DIRECTORIES "${sdl_SOURCE_DIR}/src")
+  add_library(anydiva_catalog SHARED android/app/src/main/cpp/catalog.cc
+    android/app/src/main/cpp/main.cc)
+  target_link_libraries(anydiva_catalog PRIVATE diva_desktop android log EGL GLESv3)
+  # SDLActivity 从应用库查找 SDL_main，SDL 自己在 JNI_OnLoad 注册所有 Java 方法。
+  target_link_options(anydiva_catalog PRIVATE "-Wl,-u,JNI_OnLoad" "-Wl,-u,Java_org_libsdl_app_HIDDeviceManager_HIDDeviceRegisterCallback"
+    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/cpp/exports.map")
+  set_property(TARGET anydiva_catalog APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/cpp/exports.map")
 endif()
 
 add_subdirectory(src)

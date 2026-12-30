@@ -4,6 +4,12 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef ANYDIVA_METAL_PRESENT
+#include <optional>
+
+#include "platform/metal_present.h"
+#endif
+
 #include "player/show.h"
 #include "player/show_load.h"
 
@@ -171,7 +177,21 @@ void PreparedShow::SubmitOpening(Renderer& renderer,
   // 只计入真实场景、可见视频和演奏图集均已提交的帧。尚未就绪时仍绘制加载页。
   const bool ready = show->DrawOpening(renderer, time);
   loading_overlay();
+#ifdef ANYDIVA_METAL_PRESENT
+  // 预热画面带有加载遮罩。等最后一次遮罩真正呈现再启动歌曲，
+  // 防止先前的画面在整个演出期间占用呈现队列。遮挡或系统停顿时有界退出。
+  std::optional<platform::MetalPresentTrace> opening;
+  if (ready && opening_frames_ + 1 == kRequiredFrames && !show->opts.check &&
+      bgfx::getRendererType() == bgfx::RendererType::Metal)
+    opening.emplace();
+#endif
   renderer.end(capture);
+#ifdef ANYDIVA_METAL_PRESENT
+  if (opening) {
+    bgfx::frame(BGFX_FRAME_FLUSH);
+    opening->Finish(std::chrono::milliseconds(150));
+  }
+#endif
   if (!ready) {
     opening_frames_ = 0;
     if (!waiting_)

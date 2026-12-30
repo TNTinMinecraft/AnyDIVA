@@ -1,6 +1,6 @@
 # 跨平台适配路线
 
-桌面启动探针和无窗口核心可以分别验证。完整桌面构建再接入音视频、输入和渲染。Android 目前走无窗口核心。各入口共用 [CMake 依赖清单](../cmake/Dependencies.cmake)，支持[离线归档](development.md#依赖管理)。以下命令在项目根目录运行，使用 CMake 3.24 以上、Ninja 和 C++20 工具链。
+桌面启动探针和无窗口核心可以分别验证。完整桌面构建再接入音视频、输入和渲染。Android APK 复用桌面的菜单、播放器、OGG 解码和 bgfx 渲染管线。各入口共用 [CMake 依赖清单](../cmake/Dependencies.cmake)，支持[离线归档](development.md#依赖管理)。以下命令在项目根目录运行，使用 CMake 3.24 以上、Ninja 和 C++20 工具链。
 
 ## 桌面启动探针
 
@@ -47,13 +47,13 @@ ctest --test-dir build-core -L unit --output-on-failure
 | --- | --- | --- |
 | Windows、Linux | 沿用程序所在目录 | Windows 桌面保留原生对话框，Linux 使用 `--rom` 或 `--cpk` |
 | macOS | `~/Library/Application Support/AnyDIVA` | 桌面构建在主线程调用 AppKit 的 `NSOpenPanel` |
-| Android | 需要宿主传入应用私有目录，例如 `filesDir` 对应的绝对路径 | 目前仅支持磁盘路径 |
+| Android | 需要宿主传入应用私有目录，例如 `filesDir` 对应的绝对路径 | 通过系统目录授权读取 CPK |
 
 无窗口构建不链接目录选择器的桌面框架。调用 `--choose-rom` 会提示显式指定路径。独立的数据目录不能放在实际挂载的 ROM 内。启动时先读取配置，确认挂载根并通过校验后才允许向独立目录写日志。切换目录不会自动复制旧存档。
 
 - [原子保存](../src/platform/atomic_file.cc)在目标同目录独占创建临时文件，写入、同步并关闭后再替换。偏好保存时检查旧版本，成绩通过固定 `.tmp` 保护读改写，图案在提交成功后才更新版本。
 - [资源路径检查](../src/platform/resource_path.cc)区分正常、缺失、重定向和访问失败。资源层逐级检查链接，Windows 上额外识别目录联接点。
-- [计时与内存](../src/platform/runtime.cc)保留 60 Hz 节拍器的等待策略。非 Windows 平台使用标准 C++ 等待。macOS 从 Mach 读取常驻内存，Linux 和 Android 读取 `/proc/self/statm` 并按实际页大小换算。
+- [计时与内存](../src/platform/runtime.cc)保留 60 Hz 播放上限。macOS 用 kqueue 的一次性定时事件减少唤醒合并，Windows 用可等待计时器。创建或等待失败时回退到标准库。macOS 从 Mach 读取常驻内存，Linux 和 Android 读取 `/proc/self/statm` 并按实际页大小换算。
 - Windows 使用的命令行、控制台、可执行文件定位、高精度等待、内存统计、目录选择和重解析点查询集中在 [src/platform](../src/platform/)。其他平台不会编译 Windows 专用代码或链接这些系统库。
 
 `platform_unit` 覆盖 Unicode 文件名、写锁竞争、提交失败的清理和重试。`startup_unit` 检查解包子目录和写入边界。桌面构建还可用 `data_directory_unit` 从临时副本运行 `--probe`，核对同一配置在不同工作目录下的路径解析与输出位置。
@@ -139,7 +139,91 @@ cmake --build --preset macos-core --parallel 4
 ctest --preset macos-core
 ```
 
-可执行文件位置通过 dyld 获取并解析符号链接。CTest 使用构建目录内的真实临时路径，避免 `/var` 等系统链接干扰资源检查。下一步在真实 Mac 上检查启动目录、Application Support 的 Unicode 路径和文件替换。`macos-core` 不编译 AppKit，需另做完整桌面构建，验证 `--choose-rom` 的选择和取消、Retina 窗口及 Metal 探针。
+可执行文件位置通过 dyld 获取并解析符号链接。CTest 使用构建目录内的真实临时路径，避免 `/var` 等系统链接干扰资源检查。`macos-core` 不编译 AppKit。桌面测试另用含中文和空格的临时 `HOME` 核对 Application Support 下的默认偏好和报告目录。
+
+## macOS 桌面与 Metal
+
+按[首页的 macOS 构建步骤](../README.md#macos)安装依赖并运行 `macos-desktop` 预设。SDL2 的 Objective-C 源码和 AppKit 的 Objective-C++ 选择器分开编译。自动查找 libvpx 时，优先选用同目录下的 `libvpx.a`。显式指定的 `ANYDIVA_VPX_LIBRARY` 仍然优先。
+
+Ninja 构建生成 `build-macos-desktop/bin/AnyDIVA.app`，用本机临时签名覆盖整个应用包。安装后可用以下命令检查签名和动态依赖。本机签名不包含 Developer ID 和公证。
+
+```sh
+codesign --verify --strict --verbose=2 out/macos/AnyDIVA.app
+otool -L out/macos/AnyDIVA.app/Contents/MacOS/AnyDIVA
+```
+
+交互窗口的 SDL 鼠标和窗口设置使用逻辑坐标。交换链、视口和裁剪使用实际像素，每帧重新检查尺寸。隐藏窗口离线抽帧时，`--resolution` 直接指定输出像素。用以下命令查看当前 Cocoa 窗口尺寸、实际像素和渲染后端。
+
+```sh
+cmake --build build-macos-desktop --target desktop_probe
+./build-macos-desktop/desktop_probe --backend metal
+./build-macos-desktop/desktop_probe --backend metal --simulate-retina
+./build-macos-desktop/desktop_probe --backend metal --check-fullscreen
+```
+
+普通探针报告当前系统倍率。`--simulate-retina` 在同一逻辑窗口内依次切换 1×、2× 和 1× 的真实 Metal 交换链，逐像素检查裁剪区域。在完整桌面构建中还核验 ImGui 的逻辑鼠标命中与绘制命令。模拟不修改显示器设置，无法覆盖 Cocoa 在物理屏幕间移动窗口时的通知。播放器首次遇到高密度窗口时提高字形栅格化密度，保持逻辑字号不变。
+
+`--check-fullscreen` 在完整桌面构建下切换到桌面全屏再退回窗口。它先给 ImGui 一个偏移的旧位置，然后合成上、中、下三个位置的 SDL 按下与松开事件，核对窗口内位置和菜单设计坐标。游戏、视频、暂停和结算图层使用同一个居中 16∶9 画幅，按键坐标取自点击事件。全屏悬停优先使用 SDL 窗口内的鼠标位置，避免屏幕原点与内容区原点不同导致偏移。
+
+### 使用本机 CPK 回归
+
+`ctest --preset macos-desktop` 只运行单测。完整四包安装可另外启用十四项检查，需要可用的 macOS 图形会话。将 `game` 改为含 `diva_main.cpk` 的目录。
+
+```sh
+game="/path/to/game"
+cmake --preset macos-desktop -DANYDIVA_CPK="$game"
+cmake --build --preset macos-desktop --parallel 4
+ctest --test-dir build-macos-desktop -L '^metal$' --output-on-failure
+```
+
+这些检查强制使用 Metal，开启 `MTL_DEBUG_LAYER=1`，静音并关闭模组。各用例在 `build-macos-desktop/metal-tests/` 下使用独立数据目录。用 `cmake --preset macos-desktop -DANYDIVA_CPK=` 清除构建缓存中的路径。
+
+- `metal_reload` 和 `metal_flow` 覆盖语言及 DLC 重载、选曲和演出流程。
+- `metal_controls`、`metal_branch` 和 `metal_live` 检查输入映射、练习重试、演出分支和实时换装。鼠标检查按当前字体计算播放栏按钮位置。
+- `metal_scale` 覆盖窗口倍率变化、像素回读、16∶10 和超宽屏点击。`metal_fullscreen` 覆盖桌面全屏和恢复窗口后的点击。`metal_live_retina` 使用 1280×720 逻辑窗口和 2560×1440 像素重新执行实时换装检查。
+- `metal_fullscreen_menu` 与 `metal_fullscreen_menu_retina` 从实际提交的 ROM 图块计算点击位置，在全屏和恢复窗口时分别验证主菜单焦点、选曲页、画风切换与返回。检查使用 GPU 的 AET 图块，不支持 `--cpu-aet`。
+- `metal_particles`、`metal_water`、`metal_video` 和 `metal_ft` 覆盖粒子、水花、影片和 FT 画风的 4× MSAA。PV247 的 74.5 秒样本专门检查非叶片粒子绘制时的环境贴图绑定。
+
+### 静音验证 CoreAudio
+
+已启用测试的桌面构建可单独编译时钟探针。准备一段至少 5 秒的双声道 Vorbis 静音文件。探针以零音量使用实际输出设备，CSV 记录墙钟、SDL 出队位置和播放器时间。该测试不测量扬声器延迟。
+
+```sh
+cmake --build build-macos-desktop --target audio_clock_probe
+SDL_AUDIODRIVER=coreaudio ./build-macos-desktop/audio_clock_probe \
+  /path/to/silence.ogg build-macos-desktop/clock.csv 60 240
+```
+
+### 整曲音画同步
+
+`--trace-sync` 从曲首连续运行到 MV 自然结束。它解码本机音轨并按演出音量播放，保留原始采样率和播放时钟。加 `--mute` 时以零音量向实际设备排队。普通播放单独使用 `--mute` 会跳过设备。整曲诊断不写玩家偏好和成绩，按 Esc 中止。失去音频设备、暂停或窗口无法绘制时会报错。测试期间请让窗口保持可见，以便系统报告实际呈现时间。
+
+`macos-desktop` 预设启用 `ANYDIVA_METAL_PRESENT`。它在构建目录中生成带呈现回调的 bgfx Metal 源码副本，依赖归档和源目录保持原样。交互播放时，最后一帧加载遮罩提交后，程序等待系统报告呈现再启动音轨。等待最多 150 毫秒，避免窗口遮挡阻塞启动。
+
+macOS 的 60 Hz 播放计时器用 `kqueue` 单次定时事件减少系统合并唤醒造成的延误。Metal 保留垂直同步和三缓冲，在读取输入和音频时钟前检查队列。连续三个实际呈现间隔接近 16.67 毫秒时，[取样逻辑](../src/platform/metal_pacing.h)根据 SDL 的实际全屏状态选择等待时间。全屏时由最近的呈现时间和待显示帧数估算下一次可用刷新，目标在该刷新前 29 毫秒采样。普通窗口在有两帧排队时将采样逐步移到最近一次呈现后约 12 毫秒。
+
+每拍额外等待的预算为 4 毫秒。若一秒内多次错过刷新，接下来三秒内会优先为渲染留出更长时间。暂停和切歌会重置计数。只有整曲诊断保留逐帧呈现记录，音轨时间、动画时间和判定偏移均不做提前补偿。
+
+以下命令用 Python 3.9 或更高版本分析报告。示例在独立数据目录中使用默认演出音量。省略 `--data-dir` 可以读取已保存的音量。
+
+```sh
+game="/path/to/game"
+cmake --preset macos-desktop -DANYDIVA_METAL_PRESENT=ON
+cmake --build build-macos-desktop --target AnyDIVA --parallel 4
+trace="$(mktemp -d "$PWD/build-macos-desktop/sync.XXXXXXXX")"
+SDL_AUDIODRIVER=coreaudio ./build-macos-desktop/bin/AnyDIVA.app/Contents/MacOS/AnyDIVA \
+  --cpk "$game" --lang cn --dlc --no-mods --pv 600 --backend metal \
+  --trace-sync --test-scale 2 --data-dir "$trace/data" --output "$trace" &&
+python3 -B tests/media/playback_sync.py "$trace/playback.csv" --json "$trace/sync.json"
+```
+
+省略 `--test-scale 2` 即按显示器实际倍率运行。加 `--fullscreen` 进入桌面全屏，检查会在实播阶段核对全屏状态，退出全屏会中止本次测量。用 `cmake --preset macos-desktop -DANYDIVA_METAL_PRESENT=OFF` 重新配置并构建，可关闭呈现回调、开场等待和队列控制。此时仍可测量采样、音频出队和画面提交时间。
+
+- `draw_minus_device_ms` 对照画面采样时刻和当时的 SDL 出队位置。`music_s` 记录场景接受的时刻，终场淡出时可能固定在最后一帧。
+- `presentation.statuses` 区分实际呈现、跳过、遮挡时无 drawable 等情况。`sample_to_present_ms` 统计从画面采样到系统报告呈现的耗时。`present_intervals_ms.over_25_ms` 统计相邻呈现间隔超过 25 毫秒的次数，相当于 60 Hz 下超过 1.5 个刷新周期。
+- `draw_minus_estimated_device_ms` 对照画面采样时刻与画面呈现时估算的出队位置。负值表示画面落后。只在已有的 SDL 观测之间插值。整块出队有量化误差，`block_ms` 给出块时长。
+- `presented_under_30ms / presented_frames` 给出采样至呈现耗时低于 30 毫秒的比例。`estimated_abs_under_30ms / estimated_frames` 给出画面与估计出队时刻绝对差低于 30 毫秒的比例。后者仅覆盖可以插值的帧。
+- `drift` 是末尾和开头各 5 秒内偏差中位数之差。固定延迟与随时间累积的漂移需分别评估。上述数据无法直接测出扬声器出声与屏幕发光的物理时差。
 
 ## Android ARM64 核心
 
@@ -165,7 +249,11 @@ for test in archive_test cpk_index_test cpk_source_test dsc_audit_test \
 done
 ```
 
-此阶段没有 APK。宿主可用 `Launch::Parse(argv, installation, files_dir)` 提供存储位置。后续需要从 Android 宿主传入真实目录，接入应用生命周期、可随机定位的只读资源流和可写缓存目录，再验证原生窗口、后台恢复、触控和音频设备变化。Android 的文档 URI 不能直接当作磁盘路径传给 `std::filesystem`。
+## Android ARM64 播放器
+
+[Android 测试 APK](android-rom.md) 沿用 Gradle 的 `ANYDIVA_ANDROID_CATALOG` 开关。两个宿主共用 [CMake 源码清单](../src/CMakeLists.txt)，Android 的 `SDL_main` 向 [RunPlayer](../src/player/player.cc) 提供已挂载的 ROM 和借用 SDL 窗口的 [Renderer](../src/pipeline/render.cc)。游戏菜单、ImGui 曲库、后台装载、3D 舞台和音频均走同一条路径。Android 使用内嵌 ESSL 着色器，当前构建关闭 libvpx。
+
+Android 宿主保存系统授权的目录 URI，向核心提供 CPK 的只读描述符。核心使用虚拟资源根，不把 URI 传给 `std::filesystem`。命令行核心仍可用 `Launch::Parse(argv, installation, files_dir)` 提供私有数据目录。
 
 ## 完整桌面构建
 
@@ -177,8 +265,25 @@ done
 | --- | --- | --- |
 | Windows MinGW x64 | 桌面构建 137 项测试通过，包含 71 项单测、65 项带 ROM 标签的集成测试及 `input_slider_rom`。无窗口构建 67 项单测通过，另通过 188 项头文件检查 | 发布包未重建 |
 | Ubuntu 24.04 WSL2 x86-64 | GCC 13.3、通用 KKdLib、强制 fast_float，67 项 CPU 单测和 9 项解包 ROM 集成通过 | 原生桌面窗口与图形后端 |
-| Android ARM64 | NDK r28c 交叉编译核心、67 个测试程序和两个 CPK 实盘工具，已验证 AArch64 ELF 和动态依赖 | 设备运行、应用集成 |
-| macOS | 已提供本机预设、dyld 路径处理、Application Support 和 AppKit 目录选择实现 | 未在 Mac 上编译或运行 |
+| Android ARM64 | NDK r28c 交叉编译核心、67 个测试程序和两个 CPK 实盘工具，已验证 AArch64 ELF 和动态依赖。Android 15 实机通过 12 项核心测试，SDL2 和 bgfx OpenGL ES 实机验证 ImGui 触控曲库、原包读取、切换语言和 DLC、后台恢复、游戏菜单及实时 3D MV 和音频 | 触屏演奏与 VP9 视频 |
+| macOS Apple Silicon | 核心 67/67、桌面 72/72（含 Python 3.9 以上版本的报告检查）、Metal 14/14（12 项真实 CPK 和 2 项窗口探针）。实测 AppKit 选择与取消、偏好恢复、桌面全屏、模拟 2× 渲染和 CoreAudio 整曲播放 | 原生 2× Retina、跨屏缩放、音频设备热切换和 Intel Mac |
+
+Apple Silicon 实机的 Noop、Metal 和自动选择探针各提交 3 帧，自动模式选中 Metal。当前会话报告 1× 缩放。四包在九种语言和两种 DLC 状态下均可读取，关闭 DLC 时 181 首，开启后 254 首。另完成 1,061 份 DSC、2,906,535 条指令的解码，本机未提供独立摘要参考表。独立的 CoreAudio 探针在 48 kHz 下采样 240 次，队列和播放器时钟均无倒退。
+
+此前两次窗口模式有声整曲测试均使用 1280×720 逻辑窗口、2560×1440 像素、44.1 kHz 和 512 帧音频块。上一版 PV600 全曲实测时长 206.167 秒，平均 59.97 FPS。提交 12,364 帧，Metal 报告呈现 12,362 帧、跳过 2 帧，9 次呈现间隔超过 25 毫秒。采样至呈现耗时中位数 47.87 毫秒，画面相对出队的估计滞后中位数 46.75 毫秒。
+
+调整取样时机后的安装版以正常演出音量播放完 PV002，时长 171.636 秒，平均 59.91 FPS。提交的 10,284 帧全部呈现，15 次呈现间隔超过 25 毫秒，最长 33.33 毫秒。采样至呈现耗时中位数 37.22 毫秒，画面相对出队的估计滞后中位数 36.69 毫秒，首尾各 5 秒中位数相差 0.12 毫秒。另取同一首 PV002 开头 14 秒对照，旧版静音与新版有声的估计滞后中位数分别为 49.08 和 36.62 毫秒，呈现间隔超过 25 毫秒分别为 1 次和 2 次。每组数据均来自本机单次播放。
+
+以 100% 演出音量全屏播放 PV001《恋は戦争》，CoreAudio 44.1 kHz、每块 512 帧。全曲 154.971 秒自然结束，平均 59.91 FPS。Metal 呈现全部 9,285 帧，13 次相邻呈现间隔超过 25 毫秒，最长 33.33 毫秒。
+
+| PV001 桌面全屏 2048×1286，1× | 中位数 | P95 | 低于 30 毫秒 |
+| --- | ---: | ---: | ---: |
+| 采样至 Metal 呈现 | 28.00 ms | 28.87 ms | 8,826 / 9,285（95.06%） |
+| 画面与估计音频出队时刻的绝对差 | 28.08 ms | 32.16 ms | 7,396 / 9,283（79.67%） |
+
+最后两帧的呈现时间已超出出队记录范围，不参与音画估计。首尾各 5 秒的画面滞后中位数相差 0.76 毫秒。对照同曲同屏前 12 秒各一次，原策略静音时估计滞后中位数为 32.82 毫秒，新策略有声时为 27.27 毫秒。不同曲目和分辨率的整曲结果不能直接归因于取样策略。
+
+真实 CPK 菜单在 2048×1286 全屏下使用 2048×1152 游戏画幅，上下各留 67 像素。模拟 2× 时交换链为 4096×2572，画幅上下各留 134 像素。两种倍率下，合成 SDL 按下与松开事件均命中相同逻辑位置的换装、节奏游戏、画风切换和返回按钮。还原至 1280×720 后四项也均通过。另用探针验证了模拟 16∶10 高密度和超宽屏的点击。
 
 Windows 和 Ubuntu 在同一份安装上分别读完四个 CPK。两份成员报告与历史 0.10.15 的 `checks/cpk/members.csv` 逐字节一致，两份路由报告也与历史 0.10.17 的 `checks/languages/routing.csv` 逐字节一致。
 

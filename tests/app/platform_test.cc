@@ -7,6 +7,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 #include "platform/atomic_file.h"
@@ -133,7 +134,15 @@ void CheckRuntime() {
     throw std::runtime_error("Invalid resident byte count");
   platform::WaitTimer timer;
   timer.SleepUntil(Clock::now());
-  timer.SleepUntil(Clock::now() + std::chrono::milliseconds(1));
+  // 同一个单次计时器连续使用，不应因上次已触发而提前唤醒。
+  for (int i = 0; i < 3; ++i) {
+    const auto due = Clock::now() + std::chrono::milliseconds(1);
+    timer.SleepUntil(due);
+#ifdef __APPLE__
+    if (Clock::now() < due)
+      throw std::runtime_error("Platform timer woke before its deadline");
+#endif
+  }
 }
 }  // namespace
 
@@ -158,11 +167,13 @@ int main(int argc, char** argv) {
     if (parsed.ec != std::errc{} || parsed.ptr != text.data() + 6 ||
         value != 12.5)
       throw std::runtime_error("Partial number parse changed");
-    const std::string overflow = "1e1000";
-    auto invalid = anydiva::platform::FromChars(
-        overflow.data(), overflow.data() + overflow.size(), value);
-    if (invalid.ec != std::errc::result_out_of_range || value != 12.5)
-      throw std::runtime_error("Out-of-range parse changed the destination");
+    for (const std::string_view range : {"1e1000", "1e-1000"}) {
+      const auto end = range.data() + range.size();
+      const auto invalid = platform::FromChars(range.data(), end, value);
+      if (invalid.ec != std::errc::result_out_of_range || invalid.ptr != end ||
+          value != 12.5)
+        throw std::runtime_error("Out-of-range parse changed the destination");
+    }
     TemporaryDirectory folder;
     CheckDataDirectory(home, folder.path);
     CheckAtomicSave(folder.path);

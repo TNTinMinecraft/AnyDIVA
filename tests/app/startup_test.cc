@@ -5,9 +5,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string_view>
 
 #include "actors/props.h"
+#include "app/arguments.h"
+#include "app/preferences.h"
 #include "player/player.h"
 #include "resources/asset_io.h"
 #include "resources/dsc.h"
@@ -61,6 +66,63 @@ static void IsolateSearchPaths(const fs::path& root) {
   const auto package = InspectStartup(options.home);
   if (!package.Valid() || !fs::equivalent(package.resolved, options.home))
     throw std::runtime_error("Local CPK did not take precedence");
+}
+
+// 使用替身验证首次启动和重选，不创建窗口或碰触用户的偏好文件。
+static void StartupSelection(const fs::path& root) {
+  Launch request;
+  auto& o = request.options;
+  o.home = root / "app";
+  o.data_dir = root / "data";
+  fs::create_directory(o.home);
+  o.prefs = std::make_shared<Preferences>();
+  Rom library;
+  StartupDialogs dialogs;
+  dialogs.retry = [](const char* reason) -> bool {
+    throw std::logic_error(reason);
+  };
+  dialogs.choose = [](const fs::path&) -> std::optional<fs::path> {
+    return {};
+  };
+  if (MountStartupLibrary(request, library, dialogs) ||
+      !o.prefs->rom_path.empty() || fs::exists(o.data_dir))
+    throw std::runtime_error("First-run cancellation changed preferences");
+
+  // 已有本地 ROM 时直接挂载，不将默认位置保存为绝对路径。
+  const auto local = o.home / "rom";
+  fs::create_directory(local);
+  std::ofstream(local / "pv_db.txt") << "pv_001.song_name=Fixture\n";
+  if (!MountStartupLibrary(request, library, dialogs) || !library.Find(1) ||
+      !o.prefs->rom_path.empty())
+    throw std::runtime_error("Local library triggered first-run setup");
+
+  const auto missing = root / "offline";
+  o.rom = o.prefs->rom_path = missing;
+  dialogs.retry = [](const char* reason) {
+    if (std::string_view(reason).find("offline") == std::string_view::npos)
+      throw std::logic_error("Recovery dialog lost the configured path");
+    return true;
+  };
+  if (MountStartupLibrary(request, library, dialogs) ||
+      o.prefs->rom_path != missing || fs::exists(o.data_dir))
+    throw std::runtime_error("Cancelling recovery changed preferences");
+  dialogs.choose = [](const fs::path& initial) -> std::optional<fs::path> {
+    return initial.parent_path() / "app";
+  };
+  if (!MountStartupLibrary(request, library, dialogs) ||
+      o.prefs->rom_path != o.home || !fs::equivalent(o.rom, local))
+    throw std::runtime_error("Recovery lost the selected parent directory");
+
+  o.rom = missing;
+  o.action = "--probe";
+  try {
+    MountStartupLibrary(request, library, dialogs);
+    throw std::logic_error("Non-interactive launch opened a recovery dialog");
+  } catch (const std::runtime_error& error) {
+    if (std::string_view(error.what()).find("offline") ==
+        std::string_view::npos)
+      throw;
+  }
 }
 
 // EXE、rom、mods 和 config.toml 放在同一目录。校验子目录不能丢掉同级模组顺序。
@@ -238,6 +300,7 @@ int main(int argc, char** argv) try {
   } cleanup{root};
 
   IsolateSearchPaths(root);
+  StartupSelection(root);
   const auto separate = InspectStartup(root, {}, root / "private");
   if (separate.Valid() || separate.Summary().find("private") == std::string::npos)
     throw std::runtime_error("Missing ROM diagnostic lost the data directory");

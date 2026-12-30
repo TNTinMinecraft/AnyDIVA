@@ -52,6 +52,17 @@ function(anydiva_github path repository revision sha256)
     "https://codeload.github.com/${repository}/tar.gz/${revision}" "${sha256}")
 endfunction()
 
+# Android Java 和 C++ 必须使用同一版 SDL。Gradle 在编译宿主前只提取 Java 源码。
+if(NOT CMAKE_SCRIPT_MODE_FILE OR ANYDIVA_DESKTOP OR ANYDIVA_SDL_JAVA_DIR)
+  anydiva_github(sdl libsdl-org/SDL release-2.32.8
+    dd35e05644ae527848d02433bec24dd0ea65db59faecf1a0e5d1880c533dac2c)
+endif()
+if(CMAKE_SCRIPT_MODE_FILE AND ANYDIVA_SDL_JAVA_DIR)
+  file(ARCHIVE_EXTRACT INPUT "${ANYDIVA_ARCHIVE_DIR}/sdl.tar.gz"
+    DESTINATION "${ANYDIVA_SDL_JAVA_DIR}" PATTERNS "*/android-project/app/src/main/java/org/libsdl/app/*.java")
+  return()
+endif()
+
 if(NOT ANYDIVA_DESKTOP_PROBE_ONLY)
   # 归档读取器。zlib 由目标工具链提供，deps/cpk 随项目源码维护。
   anydiva_github(KKdLib korenkonder/KKdLib af9365eb2cb29742d75ec8c6beb6115d09837676
@@ -80,8 +91,6 @@ anydiva_github(engine/bimg bkaradzic/bimg 8ac8ecf85671fb4923bf8e4ca53c1af3856329
 anydiva_github(engine/bgfx bkaradzic/bgfx 991098b5e9bd56d09c09c8d97ed144b098557d86
   f4151c2b454d8aa18ddf878be7348ca713bab38ecf87bf400e1807749a1ac9e0)
 
-anydiva_github(sdl libsdl-org/SDL release-2.32.8
-  dd35e05644ae527848d02433bec24dd0ea65db59faecf1a0e5d1880c533dac2c)
 if(ANYDIVA_DESKTOP_PROBE_ONLY)
   return()
 endif()

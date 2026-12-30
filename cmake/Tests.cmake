@@ -119,6 +119,14 @@ set_target_properties(hair_visibility PROPERTIES EXCLUDE_FROM_ALL FALSE)
 add_test(NAME hair_visibility_unit COMMAND hair_visibility --self-test)
 set_tests_properties(hair_visibility_unit PROPERTIES LABELS "unit")
 
+if(TARGET diva_desktop)
+  # 用合成曲库和 ImGui 输入队列检查触屏操作，无需 SDL 窗口或 GPU。
+  add_executable(catalog_view_test tests/menu/catalog_view_test.cc)
+  target_link_libraries(catalog_view_test PRIVATE diva_desktop)
+  add_test(NAME catalog_view_unit COMMAND catalog_view_test)
+  set_tests_properties(catalog_view_unit PROPERTIES LABELS "unit")
+endif()
+
 if(ANYDIVA_DESKTOP)
   # 用最小曲库走真实启动入口，不需要 SDL 窗口或已安装的游戏。
   add_test(NAME data_directory_unit COMMAND "${CMAKE_COMMAND}"
@@ -140,6 +148,45 @@ if(ANYDIVA_DESKTOP)
   target_link_libraries(input_test PRIVATE diva_desktop)
   add_test(NAME input_unit COMMAND input_test)
   set_tests_properties(input_unit PROPERTIES LABELS "unit")
+  # 手工测量本机输出块与演出采样的偏差，不在 CTest 中要求存在声音设备。
+  add_executable(audio_clock_probe EXCLUDE_FROM_ALL tests/media/audio_clock_probe.cc)
+  target_link_libraries(audio_clock_probe PRIVATE diva_desktop)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME playback_sync_unit COMMAND Python3::Interpreter -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/media/playback_sync_test.py")
+      set_tests_properties(playback_sync_unit PROPERTIES LABELS "unit")
+    endif()
+    set(ANYDIVA_CPK "" CACHE PATH "Optional local game directory for Metal integration tests")
+    if(ANYDIVA_CPK)
+      # 独立于解包 ROM 用例，只有明确提供安装目录时才运行带图形设备的四包检查。
+      function(anydiva_metal_test name)
+        add_test(NAME metal_${name} COMMAND AnyDIVA --cpk "${ANYDIVA_CPK}"
+          --data-dir "${CMAKE_CURRENT_BINARY_DIR}/metal-tests/${name}"
+          --lang cn --dlc --no-mods --mute --backend metal ${ARGN})
+        set_tests_properties(metal_${name} PROPERTIES LABELS "metal;cpk"
+          ENVIRONMENT "MTL_DEBUG_LAYER=1" RUN_SERIAL TRUE TIMEOUT 180)
+      endfunction()
+      anydiva_metal_test(reload --check-reload --clean)
+      anydiva_metal_test(flow --pv 600 --check-flow --clean)
+      anydiva_metal_test(fullscreen_menu --check-fullscreen-menu --clean)
+      anydiva_metal_test(fullscreen_menu_retina --check-fullscreen-menu --clean --test-scale 2)
+      anydiva_metal_test(controls --pv 600 --check-controls)
+      anydiva_metal_test(branch --pv 600 --check-branch --branch auto --style ft --start 166)
+      anydiva_metal_test(live --check-live)
+      anydiva_metal_test(live_retina --check-live --test-scale 2)
+      anydiva_metal_test(particles --pv 247 --samples 74.5)
+      anydiva_metal_test(water --pv 233 --samples 10)
+      anydiva_metal_test(video --pv 429 --samples 10)
+      anydiva_metal_test(ft --pv 45 --samples 10 --style ft --msaa 4)
+      set_property(TARGET desktop_probe PROPERTY EXCLUDE_FROM_ALL FALSE)
+      add_test(NAME metal_scale COMMAND desktop_probe --backend metal --simulate-retina)
+      add_test(NAME metal_fullscreen COMMAND desktop_probe --backend metal --check-fullscreen)
+      set_tests_properties(metal_scale metal_fullscreen PROPERTIES LABELS "metal;retina"
+        ENVIRONMENT "MTL_DEBUG_LAYER=1" RUN_SERIAL TRUE TIMEOUT 30)
+    endif()
+  endif()
 endif()
 
 if(NOT ANYDIVA_ROM_TESTS)
@@ -326,9 +373,6 @@ if(ANYDIVA_DESKTOP)
   anydiva_add_rom_test(debug debug_ui diva_desktop)
   anydiva_add_rom_test(media hitsound diva_desktop)
   anydiva_add_rom_test(media menu_audio diva_desktop)
-  # 手工测量本机输出块与演出采样的偏差，不在 CTest 中要求存在声音设备。
-  add_executable(audio_clock_probe EXCLUDE_FROM_ALL tests/media/audio_clock_probe.cc)
-  target_link_libraries(audio_clock_probe PRIVATE diva_desktop)
   anydiva_add_rom_test(media media diva_desktop)
   set_tests_properties(media_integration PROPERTIES TIMEOUT 120)
 endif()

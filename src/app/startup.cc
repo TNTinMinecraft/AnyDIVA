@@ -6,6 +6,7 @@
 #include <system_error>
 
 #include "app/arguments.h"
+#include "app/preferences.h"
 #include "platform/directory_picker.h"
 #include "player/player.h"
 #include "resources/asset_io.h"
@@ -150,6 +151,40 @@ StartupReport InspectStartup(const fs::path& home, const fs::path& requested,
 
 std::optional<fs::path> ChooseRomDirectory(const fs::path& initial) {
   return platform::PickRomDirectory(initial);
+}
+
+bool MountStartupLibrary(Launch& request, Rom& library,
+                         StartupDialogs dialogs) {
+  auto& o = request.options;
+  // 配置指向的目录失效或本地包损坏时，先报告原始错误，不静默换库。
+  const bool recover =
+      dialogs.retry && request.Interactive() && !request.explicit_rom;
+  bool choose =
+      request.choose_rom || (recover && o.rom.empty() && !HasIndex(o.home) &&
+                             !Regular(o.home / "rom" / "pv_db.txt"));
+  for (;;) {
+    if (choose) {
+      auto selected = dialogs.choose(o.rom);
+      if (!selected)
+        return false;
+      o.rom = *selected;
+    }
+    // 保存选择的入口，不能丢掉实际挂载的 rom 子目录旁的 config.toml 和 mods。
+    const auto selected_root = o.rom;
+    try {
+      library = OpenLibrary(o, choose || request.explicit_rom);
+    } catch (const std::exception& error) {
+      if (!recover)
+        throw;
+      if (!dialogs.retry(error.what()))
+        return false;
+      choose = true;
+      continue;
+    }
+    if (o.prefs && (choose || request.explicit_rom))
+      o.prefs->rom_path = fs::absolute(selected_root).lexically_normal();
+    return true;
+  }
 }
 
 bool RecoverRom(Options& options, const fs::path& home, bool allow_dialog) {

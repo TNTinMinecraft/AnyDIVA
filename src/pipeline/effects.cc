@@ -215,6 +215,9 @@ void Pipeline::Impl::DrawFx(const float* view, const float* proj) {
                                   : 0;
     diffuse.Bind(0, FxTexture(b.image), sampling);
     second_map.Bind(1, FxTexture(b.second), 0);
+    // fs_fx 在运行时才判断是否为叶片，Metal 要求每次绘制都绑定声明的采样器。
+    irradiance.Bind(8, environment[0], kClampUv | BGFX_SAMPLER_W_CLAMP);
+    gloss_map[0].Bind(9, environment[1], kClampUv | BGFX_SAMPLER_W_CLAMP);
     fx_space.Set({float(b.screen), 1, 0, 0});
     if (b.leaf) {
       eye.Set(eye_position);
@@ -222,8 +225,6 @@ void Pipeline::Impl::DrawFx(const float* view, const float* proj) {
       key.Set(Vec(params.stage.diffuse, float(opt.ibl)));
       lamp_spec.Set(Vec(params.stage.specular));
       env_back.Set(Vec(resident->colors[0]));
-      irradiance.Bind(8, environment[0], kClampUv | BGFX_SAMPLER_W_CLAMP);
-      gloss_map[0].Bind(9, environment[1], kClampUv | BGFX_SAMPLER_W_CLAMP);
     }
     fx_mode.Set({b.leaf     ? -2.f
                  : b.second ? float(b.combine)

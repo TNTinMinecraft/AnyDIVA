@@ -10,7 +10,10 @@
 #include <windows.h>
 #include <psapi.h>
 #elif defined(__APPLE__)
+#include <fcntl.h>
 #include <mach/mach.h>
+#include <sys/event.h>
+#include <unistd.h>
 #elif defined(__linux__) || defined(__ANDROID__)
 #include <cstdio>
 #include <limits>
@@ -55,6 +58,10 @@ WaitTimer::WaitTimer() noexcept {
   handle_ = CreateWaitableTimerExW(nullptr, nullptr,
                                   CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                   TIMER_MODIFY_STATE | SYNCHRONIZE);
+#elif defined(__APPLE__)
+  queue_ = kqueue();
+  if (queue_ >= 0)
+    fcntl(queue_, F_SETFD, FD_CLOEXEC);
 #endif
 }
 
@@ -62,6 +69,9 @@ WaitTimer::~WaitTimer() {
 #ifdef _WIN32
   if (handle_)
     CloseHandle(handle_);
+#elif defined(__APPLE__)
+  if (queue_ >= 0)
+    close(queue_);
 #endif
 }
 
@@ -78,6 +88,21 @@ void WaitTimer::SleepUntil(std::chrono::steady_clock::time_point deadline) {
       SetWaitableTimer(handle_, &due, 0, nullptr, nullptr, FALSE) &&
       WaitForSingleObject(handle_, INFINITE) == WAIT_OBJECT_0)
     return;
+#elif defined(__APPLE__)
+  // 仅在演出等待下一拍时申请一次低合并延迟的定时事件。普通 sleep 在
+  // macOS 上可能与后续唤醒合并，导致每帧稳定多等约一毫秒。
+  const auto remaining = std::chrono::ceil<std::chrono::nanoseconds>(
+      deadline - std::chrono::steady_clock::now());
+  if (remaining.count() <= 0)
+    return;
+  if (queue_ >= 0) {
+    struct kevent timer{}, event{};
+    EV_SET(&timer, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
+           NOTE_NSECONDS | NOTE_CRITICAL, remaining.count(), nullptr);
+    if (kevent(queue_, &timer, 1, &event, 1, nullptr) == 1 &&
+        !(event.flags & EV_ERROR))
+      return;
+  }
 #endif
   std::this_thread::sleep_until(deadline);
 }

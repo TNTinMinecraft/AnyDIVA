@@ -2,8 +2,7 @@
 #include <cmath>
 #include <utility>
 
-#include <imgui_internal.h>  // 保持快捷键排序与 ImGui 表头方向一致。
-
+#include "menu/catalog_table.h"
 #include "menu/library.h"
 #include "menu/library_catalog.h"
 #include "menu/rom_menu_art.h"
@@ -12,7 +11,8 @@ namespace anydiva {
 namespace {
 constexpr const char* kCategories[]{"全部类型", "3D MV", "视频",
                                     "2D",       "歌单",  "收藏"};
-constexpr const char* kOrders[]{"编号", "曲名", "作者", "BPM"};
+using catalog::Kind;
+using catalog::kOrders;
 static_assert(std::size(kCategories) == catalog::kCategoryCount);
 constexpr int kSortCount = int(std::size(kOrders));
 constexpr int kFilterCount = int(std::size(kCastFilters));
@@ -21,11 +21,6 @@ constexpr int kFilterCount = int(std::size(kCastFilters));
 constexpr int kGridColumns = 4;
 constexpr int kGridRows = 2;
 constexpr int kPageSize = kGridColumns * kGridRows;
-
-// 带视频图层的 3D MV 仍按实时场景分类。
-const char* Kind(const Song& s) {
-  return !s.MusicOnly() ? "3D MV" : s.HasMovie() ? "VIDEO" : "2D";
-}
 
 // 缩小窗口时给下拉箭头保留可点击宽度。
 void ComboWidth(float width) {
@@ -138,6 +133,8 @@ void Library::Menu(const char* renderer) {
   if (!ImGui::BeginMenuBar())
     return;
   if (ImGui::BeginMenu("文件")) {
+    if (opts_.pick_directory && ImGui::MenuItem("选择游戏目录"))
+      opts_.pick_directory();
     if (ImGui::MenuItem("宣传剧场", "F5"))
       OpenGallery(Gallery::Page::kTheater);
     ImGui::Separator();
@@ -239,7 +236,7 @@ void Library::Menu(const char* renderer) {
   if (ImGui::BeginMenu("设置")) {
     if (ImGui::MenuItem("设置与键位", "O / Start"))
       show_settings_ = true;
-    if (ImGui::MenuItem("窗口适应屏幕"))
+    if (!opts_.touch_scale && ImGui::MenuItem("窗口适应屏幕"))
       fit_window_ = true;
     ImGui::EndMenu();
   }
@@ -263,9 +260,10 @@ void Library::Menu(const char* renderer) {
 void Library::Toolbar() {
   const auto width = ImGui::GetContentRegionAvail().x;
   const auto gap = ImGui::GetStyle().ItemSpacing.x;
-  const bool wide = width > 980;
-  const float combo = wide ? 144.f : 116.f;
-  const float action = wide ? 112.f : 86.f;
+  const float scale = std::max(1.f, opts_.touch_scale);
+  const bool wide = width > 980 * scale;
+  const float combo = (wide ? 144.f : 116.f) * scale;
+  const float action = (wide ? 112.f : 86.f) * scale;
   const float find =
       width - 2 * combo - action - (wide ? 2 * action + 2 * gap : 0) - 3 * gap;
   ComboWidth(find);
@@ -311,22 +309,7 @@ void Library::VisibleCovers(int rows) {
   for (int i = first_; i < std::min(first_ + rows, int(view_.size())); ++i)
     if (i != index_)
       wanted.push_back(view_[i]->id);
-  if (art_.size() > std::max<size_t>(24, wanted.size())) {
-    std::erase_if(art_, [&](auto& item) {
-      return std::find(wanted.begin(), wanted.end(), item.first) ==
-             wanted.end();
-    });
-  }
-  for (int id : wanted)
-    if (!art_.contains(id)) {
-      auto image = covers_.Get(id, opts_.check);
-      if (!image)
-        break;
-      if (!image->rgba.empty())
-        art_[id].UploadMaterial(*image);
-      else
-        art_.try_emplace(id);
-    }
+  covers_.Load(wanted, opts_.check);
 }
 
 void Library::Grid(float width, float height) {
@@ -358,14 +341,13 @@ void Library::Grid(float width, float height) {
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
           Launch(Mode::kMovie);
       }
-      if (ImGui::IsItemHovered())
+      if (!opts_.touch_scale && ImGui::IsItemHovered())
         ImGui::SetTooltip("%s\n%s", entry.title.c_str(), entry.artist.c_str());
       auto draw = ImGui::GetWindowDrawList();
       draw->PushClipRect(pos, {pos.x + w, pos.y + h}, true);
       ImVec2 start{pos.x + (w - side) * .5f, pos.y + 4};
-      if (auto it = art_.find(entry.id); it != art_.end() && it->second)
-        draw->AddImage(it->second.Id(), start,
-                       {start.x + side, start.y + side});
+      if (auto cover = covers_.Get(entry.id).value_or(0))
+        draw->AddImage(cover, start, {start.x + side, start.y + side});
       float y = start.y + side + 4;
       draw->AddText({pos.x + 4, y}, ImGui::GetColorU32(ImGuiCol_Text),
                     entry.title.c_str());
@@ -392,58 +374,49 @@ void Library::Grid(float width, float height) {
   ImGui::EndChild();
 }
 
-void Library::Table(float width, float height) {
-  const bool narrow = width < 675;
-  const float thumb = ImGui::GetFrameHeight() + 4;
-  const float row = thumb + 2 * ImGui::GetStyle().CellPadding.y;
-  constexpr auto flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
-                         ImGuiTableFlags_Sortable | ImGuiTableFlags_RowBg |
-                         ImGuiTableFlags_Borders |
-                         ImGuiTableFlags_SizingStretchProp;
-  if (!ImGui::BeginTable("##songs", 6, flags, {width, height}))
-    return;
-  constexpr auto fixed = ImGuiTableColumnFlags_WidthFixed;
-  constexpr auto stretch = ImGuiTableColumnFlags_WidthStretch;
-  ImGui::TableSetupScrollFreeze(0, 1);
-  ImGui::TableSetupColumn("编号", fixed | ImGuiTableColumnFlags_DefaultSort,
-                          narrow ? 60.f : 74.f, 0);
-  ImGui::TableSetupColumn(
-      "##cover",
-      fixed | ImGuiTableColumnFlags_NoSort | ImGuiTableColumnFlags_NoResize,
-      thumb);
-  ImGui::TableSetupColumn("曲名", stretch, 1.6f, 1);
-  ImGui::TableSetupColumn("作者", stretch, 1.f, 2);
-  ImGui::TableSetupColumn("BPM", fixed, narrow ? 52.f : 64.f, 3);
-  ImGui::TableSetupColumn("类型", fixed | ImGuiTableColumnFlags_NoSort,
-                          narrow ? 58.f : 80.f);
-  if (sort_pending_) {
-    constexpr int columns[]{0, 2, 3, 4};
-    ImGui::TableSetColumnSortDirection(columns[sort_],
-                                       descending_
-                                           ? ImGuiSortDirection_Descending
-                                           : ImGuiSortDirection_Ascending,
-                                       false);
-    sort_pending_ = false;
+void Library::ScrollTable(float scale) {
+  auto& io = ImGui::GetIO();
+  const float dt = std::clamp(io.DeltaTime, .001f, .05f);
+  if (ImGui::IsMouseClicked(0)) {
+    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() -
+                        ImGui::GetStyle().ScrollbarSize;
+    tracking_table_ = ImGui::IsWindowHovered() && io.MousePos.x < right &&
+                      io.MousePos.y >= ImGui::GetCursorScreenPos().y;
+    dragging_table_ = false;
+    table_velocity_ = 0;
   }
-  ImGui::TableHeadersRow();
-  if (auto specs = ImGui::TableGetSortSpecs();
-      specs && specs->SpecsDirty && specs->SpecsCount) {
-    auto& column = specs->Specs[0];
-    auto reverse = column.SortDirection == ImGuiSortDirection_Descending;
-    if (sort_ != int(column.ColumnUserID) || descending_ != reverse) {
-      sort_ = int(column.ColumnUserID);
-      descending_ = reverse;
-      Refresh();
+  if (reveal_ || io.MouseWheel)
+    table_velocity_ = 0;
+  if (tracking_table_) {
+    dragging_table_ |= io.MouseDragMaxDistanceSqr[0] > 64 * scale * scale;
+    if (!ImGui::IsMouseDown(0)) {
+      tracking_table_ = false;
+    } else if (dragging_table_) {
+      ImGui::SetScrollY(ImGui::GetScrollY() - io.MouseDelta.y);
+      table_velocity_ = table_velocity_ * .55f - io.MouseDelta.y / dt * .45f;
     }
-    specs->SpecsDirty = false;
+  } else if (std::abs(table_velocity_) > 10 * scale) {
+    ImGui::SetScrollY(ImGui::GetScrollY() + table_velocity_ * dt);
+    table_velocity_ *= std::exp(-6 * dt);
   }
+}
+
+void Library::Table(float width, float height) {
+  const bool touch = opts_.touch_scale > 0;
+  catalog::SongTable table(width, height, std::max(1.f, opts_.touch_scale),
+                           !touch);
+  if (!table.Begin())
+    return;
+  if (table.Headers(sort_, descending_, sort_pending_))
+    Refresh();
+  if (touch)
+    ScrollTable(opts_.touch_scale);
   if (view_.empty()) {
-    ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(2);
-    ImGui::TextDisabled("没有匹配的歌曲");
+    table.Empty();
   } else {
-    first_ = std::max(0, int(ImGui::GetScrollY() / row));
-    const int rows = std::max(1, int((height - ImGui::GetFrameHeight()) / row));
+    first_ = std::max(0, int(ImGui::GetScrollY() / table.row));
+    const int rows =
+        std::max(1, int((height - ImGui::GetFrameHeight()) / table.row));
     // 滚轮改变选曲，拖动原生滚动条仅浏览列表，不修改当前选择。
     auto wheel = ImGui::GetIO().MouseWheel;
     if (wheel && ImGui::IsWindowHovered() && !ImGui::GetIO().KeyCtrl)
@@ -451,59 +424,29 @@ void Library::Table(float width, float height) {
     VisibleCovers(rows + 3);
     bool follow = std::exchange(reveal_, false);
     ImGuiListClipper clip;
-    clip.Begin(int(view_.size()), row);
+    clip.Begin(int(view_.size()), table.row);
     if (follow)
       clip.IncludeItemByIndex(index_);
     while (clip.Step())
       for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
         const auto& item = *view_[i];
-        ImGui::TableNextRow(0, row);
-        ImGui::PushID(item.id);
-        ImGui::TableSetColumnIndex(0);
-        ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, {0, .5f});
-        if (ImGui::Selectable(catalog::Pv(item.id).c_str(), index_ == i,
-                              ImGuiSelectableFlags_SpanAllColumns |
-                                  ImGuiSelectableFlags_AllowDoubleClick,
-                              {0, thumb})) {
+        const auto cover = covers_.Get(item.id).value_or(0);
+        const bool queued =
+            std::find(queue_.begin(), queue_.end(), item.id) != queue_.end();
+        float reveal = -1;
+        if (follow && i == index_ && (i < first_ || i >= first_ + rows))
+          reveal = i < first_ ? 0.f : 1.f;
+        if (table.Row(item, index_ == i, queued, cover, reveal) &&
+            !dragging_table_) {
+          // 触摸等第二次松手再启动，避免将双击后的拖动误判成播放。
+          const bool play =
+              touch ? i == index_ && ImGui::IsMouseReleased(0) &&
+                          ImGui::GetIO().MouseClickedLastCount[0] == 2
+                    : ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
           Select(i);
-          if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+          if (play)
             Launch(Mode::kMovie);
         }
-        ImGui::PopStyleVar();
-        if (follow && i == index_ && (i < first_ || i >= first_ + rows))
-          ImGui::SetScrollHereY(i < first_ ? 0.f : 1.f);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-          ImGui::BeginTooltip();
-          ImGui::TextUnformatted(item.title.c_str());
-          if (!item.english.empty() && item.english != item.title)
-            ImGui::TextDisabled("%s", item.english.c_str());
-          if (!item.artist.empty())
-            ImGui::TextUnformatted(item.artist.c_str());
-          ImGui::EndTooltip();
-        }
-        ImGui::TableSetColumnIndex(1);
-        auto it = art_.find(item.id);
-        if (it != art_.end() && it->second)
-          ImGui::Image(it->second.Id(), {thumb, thumb});
-        auto cell = [thumb](int column) {
-          ImGui::TableSetColumnIndex(column);
-          ImGui::SetCursorPosY(
-              ImGui::GetCursorPosY() +
-              std::floor((thumb - ImGui::GetTextLineHeight()) * .5f));
-        };
-        cell(2);
-        if (std::find(queue_.begin(), queue_.end(), item.id) != queue_.end()) {
-          ImGui::TextColored({1, .82f, .31f, 1}, "★");
-          ImGui::SameLine(0, 3);
-        }
-        ImGui::TextUnformatted(item.title.c_str());
-        cell(3);
-        ImGui::TextUnformatted(item.artist.c_str());
-        cell(4);
-        ImGui::Text("%d", item.bpm);
-        cell(5);
-        ImGui::TextUnformatted(Kind(item));
-        ImGui::PopID();
       }
   }
   ImGui::EndTable();
@@ -520,18 +463,24 @@ void Library::Details() {
   auto& style = ImGui::GetStyle();
   float width = ImGui::GetContentRegionAvail().x;
   ImGui::SeparatorText("曲目信息");
-  const float room = ImGui::GetContentRegionAvail().y -
-                     5 * ImGui::GetTextLineHeightWithSpacing() -
-                     4 * ImGui::GetFrameHeightWithSpacing() - 18;
+  const auto selected = catalog::FindChart(song_, level_);
+  const bool unranked =
+      selected && !s.tutorial && (no_fail_ || rhythm_display_.modifier != 0);
+  const bool alternate_video = CanChangeVideo();
+  const float room =
+      ImGui::GetContentRegionAvail().y -
+      (5 + unranked) * ImGui::GetTextLineHeightWithSpacing() -
+      (4 + alternate_video) * ImGui::GetFrameHeightWithSpacing() -
+      2 * style.ItemSpacing.y - 10;
   float side = std::min(width, std::max(96.f, std::floor(room)));
   float origin = ImGui::GetCursorPosX();
   ImGui::SetCursorPosX(origin + std::floor((width - side) / 2));
-  auto art_it = art_.find(s.id);
-  if (art_it != art_.end() && art_it->second)
-    ImGui::Image(art_it->second.Id(), {side, side});
+  const auto cover = covers_.Get(s.id);
+  if (cover && *cover)
+    ImGui::Image(*cover, {side, side});
   else {
     ImGui::BeginChild("##empty", {side, side}, ImGuiChildFlags_Borders);
-    ImGui::TextDisabled("%s", art_it == art_.end() ? "正在读取封面" : "无封面");
+    ImGui::TextDisabled("%s", cover ? "无封面" : "正在读取封面");
     ImGui::EndChild();
   }
   ImGui::TextUnformatted(s.title.c_str());
@@ -543,7 +492,6 @@ void Library::Details() {
   auto names = catalog::Performers(s);
   Label(names.empty() ? "无演出角色" : names);
   ImGui::Separator();
-  auto selected = catalog::FindChart(song_, level_);
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted("难度");
   ImGui::SameLine();
@@ -564,7 +512,7 @@ void Library::Details() {
   }
   ImGui::EndDisabled();
   // ROM 开始设置同样约束 ImGui 的 G 快捷启动。恢复时仅重置影响成绩的两项。
-  if (selected && !s.tutorial && (no_fail_ || rhythm_display_.modifier != 0)) {
+  if (unranked) {
     if (ImGui::SmallButton("恢复计分")) {
       no_fail_ = false;
       rhythm_display_.modifier = 0;
@@ -579,8 +527,10 @@ void Library::Details() {
   else
     ImGui::TextDisabled("最佳成绩   暂无记录");
   const float half = std::floor((width - style.ItemSpacing.x) * .5f);
-  const float action = std::floor((width - style.ItemSpacing.x * 3 - 94) / 3);
-  if (CanChangeVideo()) {
+  const float playlist = ImGui::CalcTextSize("加入歌单").x + 2 * style.FramePadding.x;
+  const float action =
+      std::floor((width - style.ItemSpacing.x * 3 - playlist) / 3);
+  if (alternate_video) {
     bool alternate = alternate_videos_.contains(s.id);
     if (ImGui::Checkbox("更换 PV", &alternate))
       ToggleVideo();
@@ -650,10 +600,14 @@ void Library::Details() {
     ToggleQueue();
 }
 
-void Library::DrawImGui(Renderer& renderer) {
+void Library::DrawImGui(Renderer* renderer) {
   auto size = ImGui::GetIO().DisplaySize;
   auto& style = ImGui::GetStyle();
-  const float margin = 8.f;
+  const bool touch = opts_.touch_scale > 0;
+  const float scale = std::max(1.f, opts_.touch_scale);
+  // 横屏软键盘展开时优先保留搜索框和筛选结果。
+  const bool compact = touch && size.y < 210 * scale;
+  const float margin = touch ? 0.f : 8.f;
   ImVec2 full{std::max(1.f, size.x - 2 * margin),
               std::max(1.f, size.y - 2 * margin)};
   if (fit_window_ || display_.x != size.x || display_.y != size.y) {
@@ -667,45 +621,58 @@ void Library::DrawImGui(Renderer& renderer) {
   ImGui::SetNextWindowSizeConstraints(
       {std::min(790.f, full.x), std::min(470.f, full.y)}, full);
   bool open = true;
-  if (ImGui::Begin("AnyDIVA - 曲库", &open,
-                   ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoScrollbar)) {
-    Menu(renderer.Backend());
+  ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar;
+  if (touch)
+    flags |= ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
+  flags |= compact ? ImGuiWindowFlags_NoTitleBar : ImGuiWindowFlags_MenuBar;
+  if (ImGui::Begin("AnyDIVA - 曲库", touch ? nullptr : &open, flags)) {
+    if (!compact)
+      Menu(renderer ? renderer->Backend() : "");
     Toolbar();
     ImGui::Separator();
     auto space = ImGui::GetContentRegionAvail();
-    float h = std::max(120.f, space.y - ImGui::GetFrameHeightWithSpacing() -
-                                  style.ItemSpacing.y - 1);
-    float side = std::clamp(std::floor(space.x * .295f), 296.f, 448.f);
-    if (cover_grid_)
-      Grid(space.x - side - style.ItemSpacing.x, h);
+    const float footer =
+        compact ? 0
+                : ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y + 1;
+    const float h = std::max(1.f, space.y - footer);
+    // 列表和封面网格共用右侧栏。只有软键盘压缩视口时才暂时让出空间。
+    const float side =
+        std::clamp(std::floor(space.x * .295f), 296 * scale, 448 * scale);
+    const float width =
+        compact ? space.x : space.x - side - style.ItemSpacing.x;
+    if (cover_grid_ && !compact)
+      Grid(width, h);
     else
-      Table(space.x - side - style.ItemSpacing.x, h);
-    ImGui::SameLine();
-    if (ImGui::BeginChild("##detail", {0, h}, ImGuiChildFlags_Borders))
-      Details();
-    ImGui::EndChild();
-    ImGui::Separator();
-    if (!error.empty()) {
+      Table(width, h);
+    if (!compact) {
+      ImGui::SameLine();
+      if (ImGui::BeginChild("##detail", {0, h}, ImGuiChildFlags_Borders))
+        Details();
+      ImGui::EndChild();
+      ImGui::Separator();
+    }
+    if (!compact && !error.empty()) {
       if (ImGui::Button("关闭错误"))
         error.clear();
       ImGui::SameLine();
       ImGui::TextColored({1, .62f, .5f, 1}, "%s", error.c_str());
       ImGui::SetItemTooltip("%s", error.c_str());
-    } else {
+    } else if (!compact) {
       ImGui::AlignTextToFramePadding();
       ImGui::Text("%d / %d 首", int(view_.size()), int(rom_.songs.size()));
-      ImGui::SameLine(0, 22);
+      ImGui::SameLine(0, 22 * scale);
       if (ImGui::Button("游戏菜单 F7"))
         SwitchMenu();
       ImGui::SameLine();
       if (ImGui::Button(cover_grid_ ? "列表视图" : "封面网格"))
         cover_grid_ = !cover_grid_;
-      if (space.x > 970) {
+      if (!touch && space.x > 970) {
         ImGui::SameLine();
         ImGui::TextDisabled("F 排序    A 歌单    F11 全屏");
       }
-      ImGui::SameLine(
-          std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - 218));
+      ImGui::SameLine(std::max(ImGui::GetCursorPosX(),
+                               ImGui::GetWindowWidth() - 218 * scale));
       ImGui::Text("歌单  %d", int(queue_.size()));
       ImGui::SameLine();
       ImGui::BeginDisabled(queue_.empty());
@@ -713,7 +680,7 @@ void Library::DrawImGui(Renderer& renderer) {
         BeginPlaylist();
       ImGui::EndDisabled();
     }
-    Dialogs(&renderer);
+    Dialogs(renderer);
   }
   ImGui::End();
   if (!open)

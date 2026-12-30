@@ -21,6 +21,12 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
     },
     {
+      "name": "macos-desktop",
+      "inherits": "macos-core",
+      "displayName": "macOS desktop app (SDL2 + Metal)",
+      "cacheVariables": { "ANYDIVA_DESKTOP": "ON", "ANYDIVA_METAL_PRESENT": "ON" }
+    },
+    {
       "name": "android-arm64",
       "inherits": "portable-core",
       "displayName": "Android arm64-v8a CPU core, storage and resource tests",
@@ -34,6 +40,7 @@
   ],
   "buildPresets": [
     { "name": "macos-core", "configurePreset": "macos-core" },
+    { "name": "macos-desktop", "configurePreset": "macos-desktop" },
     {
       "name": "android-arm64",
       "configurePreset": "android-arm64",
@@ -51,6 +58,11 @@
       "filter": { "include": { "label": "^unit$" } },
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error" }
+    },
+    {
+      "name": "macos-desktop",
+      "inherits": "macos-core",
+      "configurePreset": "macos-desktop"
     }
   ]
 }

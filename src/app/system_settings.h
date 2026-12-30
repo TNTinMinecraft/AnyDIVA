@@ -1,11 +1,12 @@
 #ifndef ANYDIVA_SRC_APP_SYSTEM_SETTINGS_H_
 #define ANYDIVA_SRC_APP_SYSTEM_SETTINGS_H_
 
+#include <algorithm>
 #include <string>
 
 namespace anydiva {
 
-/// 保存用户选定的屏幕和窗口像素大小。display 为 -1 时沿用启动器的窗口位置和大小。
+/// 保存用户选定的屏幕和 SDL 窗口逻辑大小。display 为 -1 时沿用启动器的窗口位置和大小。
 struct WindowChoice {
   int display = -1;
   int mode = 0;  // 0 窗口，1 无边框桌面，2 独占全屏。
@@ -14,12 +15,19 @@ struct WindowChoice {
   bool operator==(const WindowChoice&) const = default;
 };
 
-/// 菜单分辨率百分比独立于 F5 超采样。默认档保留旧版自适应阴影和 512×256 反射。
+/// 3D 渲染分辨率相对内容视口，F5 超采样另计。
 struct SceneQuality {
-  int percent = 100;
+  static constexpr int kMinPercent = 50, kMaxPercent = 100;
+  int percent = kMaxPercent;
   int shadow = 3;
   int reflection = 3;
   bool operator==(const SceneQuality&) const = default;
+
+  /// 只在最终尺寸上取整。超采样档位 0、1、2 对应 1、1.5、2 倍。
+  constexpr int RenderPixels(int pixels, int scale = 0) const {
+    const int ratio = std::clamp(percent, kMinPercent, kMaxPercent);
+    return std::max(1, (pixels * (scale + 2) * ratio + 100) / 200);
+  }
 };
 
 /// 设备名按 SDL 返回的 UTF-8 原文存储，空名称代表跟随系统默认设备。

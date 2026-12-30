@@ -1478,8 +1478,6 @@ Rom Rom::Open(const fs::path& path, const AssetOptions& options) {
                                   AssetIsFile(rom.root / "config.toml") ||
                                   fs::is_directory(rom.root / "mods")))) {
     rom.mount = MountAssets(rom.root, options);
-    rom.root = rom.mount->Root();
-    rom.warnings = rom.mount->Warnings();
   } else if (!AssetIsFile(rom.Local("pv_db.txt")) &&
              fs::is_directory(rom.Local("rom"))) {
     auto nested = rom.root / "rom" / "pv_db.txt";
@@ -1489,16 +1487,35 @@ Rom Rom::Open(const fs::path& path, const AssetOptions& options) {
   }
   if (!rom.mount)
     rom.source = rom.root;
-  rom.IndexSongs(options.language, packed && !options.dlc);
+  rom.BuildIndexes(options, packed);
+  return rom;
+}
+
+#ifndef _WIN32
+Rom Rom::Open(std::shared_ptr<const CpkFiles> files,
+              const AssetOptions& options) {
+  Rom rom;
+  rom.mount = MountAssets(std::move(files), options);
+  rom.BuildIndexes(options, true);
+  return rom;
+}
+#endif
+
+void Rom::BuildIndexes(const AssetOptions& options, bool packed) {
+  if (mount) {
+    root = mount->Root();
+    warnings = mount->Warnings();
+  }
+  IndexSongs(options.language, packed && !options.dlc);
   auto optional = [&](string_view name, auto read) {
-    auto paths = TablePaths(rom, name);
+    auto paths = TablePaths(*this, name);
     if (paths.empty())
-      rom.warnings.emplace_back("Missing index " + string(name));
+      warnings.emplace_back("Missing index " + string(name));
     for (const auto& file : paths) {
       try {
-        (rom.*read)(file);
+        (this->*read)(file);
       } catch (const std::exception& ex) {
-        rom.warnings.emplace_back(Utf8(file.filename()) + " / " + ex.what());
+        warnings.emplace_back(Utf8(file.filename()) + " / " + ex.what());
       }
     }
   };
@@ -1506,23 +1523,23 @@ Rom Rom::Open(const fs::path& path, const AssetOptions& options) {
   optional("objset/obj_db.bin", &Rom::IndexObjects);
   optional("rob/mot_db.farc", &Rom::IndexMotions);
   optional("auth_3d/auth_3d_db.bin", &Rom::IndexAuth);
-  for (const auto& [id, clip] : rom.clips_) {
+  for (const auto& [id, clip] : clips_) {
     auto name = Upper(clip.name);
-    rom.auth_names_[name] = id;
-    rom.auth_categories_[clip.category].push_back(id);
+    auth_names_[name] = id;
+    auth_categories_[clip.category].push_back(id);
     auto key = LightKey(name);
-    if (!key.empty() && !rom.light_numbers_.emplace(key, id).second)
-      rom.light_numbers_[key] = -1;
+    if (!key.empty() && !light_numbers_.emplace(key, id).second)
+      light_numbers_[key] = -1;
   }
-  rom.ResolveAliases();
+  ResolveAliases();
   if (packed && !options.dlc) {
     // 必须先合并舞台别名和动作组，才能判断已选场次的物理归属。
     std::set<int> removed;
-    for (auto& song : rom.songs) {
+    for (auto& song : songs) {
       const auto* previous = song.Choose();
-      if (auto missing = CheckSceneDependencies(rom, song)) {
+      if (auto missing = CheckSceneDependencies(*this, song)) {
         removed.insert(song.id);
-        rom.filtered_songs.push_back(std::move(*missing));
+        filtered_songs.push_back(std::move(*missing));
       } else if (previous && !previous->exists) {
         // 默认谱被排除时先恢复通用表，再按新的默认谱覆盖。其它难度保留原槽号。
         const auto* selected = song.Choose();
@@ -1540,16 +1557,15 @@ Rom Rom::Open(const fs::path& path, const AssetOptions& options) {
         song.ResolveFields(selected);
       }
     }
-    std::erase_if(rom.songs,
+    std::erase_if(songs,
                   [&](const Song& s) { return removed.contains(s.id); });
-    std::sort(rom.filtered_songs.begin(), rom.filtered_songs.end(),
+    std::sort(filtered_songs.begin(), filtered_songs.end(),
               [](const auto& a, const auto& b) { return a.id < b.id; });
-    if (rom.songs.empty())
+    if (songs.empty())
       throw runtime_error(
           "No playable songs with DLC disabled. Check motion, "
           "stage and background dependencies, or enable DLC.");
   }
-  return rom;
 }
 
 const Song* Rom::Find(int id) const {

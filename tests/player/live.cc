@@ -90,10 +90,22 @@ void CheckPointer(Show& show, Library& library, const auto& frame,
   const auto* actor = show.actors.get();
   const bool original_style = show.toon;
   const double time = show.audio->Time();
-  click(67, 687);  // 播放控制栏的风格按钮。
+  // 控制栏按当前字体排版。固定的 Windows 横坐标在 macOS 上会落入按钮间隙。
+  const auto& style = ImGui::GetStyle();
+  const auto width = [&](const char* label) {
+    return ImGui::CalcTextSize(label).x + 2 * style.FramePadding.x;
+  };
+  const float row = io.DisplaySize.y - 12 - style.WindowPadding.y -
+                    ImGui::GetFrameHeight() / 2;
+  const float left = 12 + style.WindowPadding.x;
+  const float characters = left + 105 + style.ItemSpacing.x;
+  const float wardrobe =
+      characters + width("Live 角色 F3") + style.ItemSpacing.x;
+  const float panels = wardrobe + width("服装 F4") + style.ItemSpacing.x;
+  click(left + 105.f / 2, row);
   if (show.toon == original_style)
     throw std::runtime_error("Live pointer: style");
-  click(180, 687);  // Live 角色。
+  click(characters + width("Live 角色 F3") / 2, row);
   if (!library.Casting())
     throw std::runtime_error("Live pointer: open editor");
   click(610, 258);  // 角色页第二项，镜音铃。
@@ -115,13 +127,13 @@ void CheckPointer(Show& show, Library& library, const auto& frame,
       show.actors.get() != actor || !show.audio->Paused() ||
       std::abs(show.audio->Time() - time) > .0001)
     throw std::runtime_error("Live pointer: rollback");
-  click(264, 687);  // 服装直达入口。
+  click(wardrobe + width("服装 F4") / 2, row);
   if (!library.Casting())
     throw std::runtime_error("Live pointer: open wardrobe");
   click(1047, 679);  // 编辑器的取消按钮。
   if (library.Casting() || show.request.cast != original)
     throw std::runtime_error("Live pointer: close wardrobe");
-  click(335, 687);  // ImGui 显隐。恢复时由调用方发送 F7。
+  click(panels + width("ImGui F7") / 2, row);  // 恢复时由调用方发送 F7。
   if (show.show_panels)
     throw std::runtime_error("Live pointer: hide toolbar");
   io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);

@@ -19,7 +19,7 @@ std::string QualityNotice(const PipelineSettings& settings) {
          "    F6  抗锯齿 " + filters[std::clamp(settings.aa, 0, 2)];
 }
 
-// F10 复位调试开关和单场断点，不改写退出后会保存到 preferences.json 的画质选项。
+// F10 复位调试开关和单场断点，保留渲染分辨率等画质选项。
 void ResetTools(Show& show, Renderer& renderer) {
   auto& state = show.playback;
   const int tab = state.tab, dock = state.dock;
@@ -30,7 +30,9 @@ void ResetTools(Show& show, Renderer& renderer) {
   state.navigation.Reset(show.audio->Time());
   auto& settings = renderer.Graphics().Settings();
   const int scale = settings.scale, aa = settings.aa;
+  const auto quality = settings.quality;
   settings = PipelineSettings{};
+  settings.quality = quality;
   settings.scale = scale;
   settings.aa = aa;
   show.pipeline = false;

@@ -1,10 +1,33 @@
 # AnyDIVA 0.1.0
 
-AnyDIVA 是 Windows x64 上的 MV 播放器和节奏游戏。它用 C++20 直接读取本机游戏的 CPK 或解包 ROM，支持 MM 与 FT 画风、角色换装和数据模组。渲染使用 bgfx，窗口、音频和输入使用 SDL2。原版菜单和设置页使用本机游戏资源，调试界面使用 Dear ImGui。
+AnyDIVA 是支持 Windows x64 和 macOS Apple Silicon 的 MV 播放器和节奏游戏。它用 C++20 直接读取本机游戏的 CPK 或解包 ROM，支持 MM 与 FT 画风、角色换装和数据模组。渲染使用 bgfx，窗口、音频和输入使用 SDL2。原版菜单和设置页使用本机游戏资源，调试界面使用 Dear ImGui。
 
 仓库不包含游戏资源。运行时无需 .NET，也无需启动原版游戏。
 
 ## 构建
+
+### macOS
+
+先安装 Xcode 命令行工具。以下命令使用 Homebrew 安装构建工具和 libvpx，在仓库根目录生成原生应用。
+
+```sh
+brew install cmake ninja libvpx
+cmake --preset macos-desktop
+cmake --build --preset macos-desktop --parallel 4
+ctest --preset macos-desktop
+cmake --install build-macos-desktop --prefix "$PWD/out/macos"
+open out/macos/AnyDIVA.app
+```
+
+也可在访达中双击 `AnyDIVA.app`。首次启动时选择含 `diva_main.cpk` 的游戏安装目录。若游戏已安装在 CrossOver 的默认 Steam 容器中，选择器会优先打开该目录。确认后即可直接读取原包，无需启动 CrossOver。正常退出后会记住路径。
+
+播放时自动适配屏幕像素倍率。[整曲音画同步检查](docs/cross-platform.md#整曲音画同步)可用本机 CPK 记录 SDL 音频出队和 Metal 呈现时间，默认使用演出音量，可加 `--mute` 静音。
+
+### Android ARM64
+
+用 Android Studio 打开 [android](android/) 构建[测试 APK](docs/android-rom.md)。选择含 CPK 的目录后，使用与桌面相同的游戏菜单或 ImGui 曲库，通过 SDL2 和 bgfx OpenGL ES 播放实时 3D MV。点封面后选择“PV 鉴赏 开始”，或在 ImGui 列表双击曲目。暂不支持 VP9 预录视频，节奏演奏尚未做触屏适配。
+
+### Windows
 
 Windows 发行构建使用 CMake 3.24 以上版本、Ninja 和 MSYS2 UCRT64。在 UCRT64 终端中安装 GCC 和 zlib。
 
@@ -31,7 +54,14 @@ cmake --install build --prefix win-x64
 
 ## 运行
 
-任选一种资源入口，把示例路径换成本机目录。
+macOS 可从终端指定游戏目录、简体中文和 DLC。把示例路径换成本机目录。
+
+```sh
+game="/path/to/game"
+./out/macos/AnyDIVA.app/Contents/MacOS/AnyDIVA --cpk "$game" --lang cn --dlc
+```
+
+Windows 可在 PowerShell 中选择以下任一入口。
 
 ```powershell
 .\win-x64\AnyDIVA.exe --cpk 'D:\Games\DIVA' --lang cn --dlc

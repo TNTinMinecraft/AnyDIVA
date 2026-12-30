@@ -141,6 +141,23 @@ void RootCommands() {
   Require(m.Key(SDLK_ESCAPE, 9) == Action::kBack, "exit");
 }
 
+// 100% 时逐像素对应实际输出，即使高宽不是 16 的整数倍。
+void RenderResolution() {
+  using anydiva::SceneQuality;
+  constexpr SceneQuality native;
+  static_assert(native.RenderPixels(1920) == 1920 &&
+                native.RenderPixels(1080) == 1080 &&
+                native.RenderPixels(1039) == 1039);
+  static_assert(native.RenderPixels(1080, 1) == 1620 &&
+                native.RenderPixels(1080, 2) == 2160);
+  constexpr SceneQuality reduced{67};
+  static_assert(reduced.RenderPixels(1920) == 1286 &&
+                reduced.RenderPixels(1080) == 724);
+  static_assert(SceneQuality{50}.RenderPixels(1080, 2) == 1080);
+  static_assert(SceneQuality{1}.RenderPixels(1080) == 540 &&
+                SceneQuality{125}.RenderPixels(1080) == 1080);
+}
+
 // 当前包的安装、启动开关和真实载入数量互相独立。界面不能把未启用误报成未安装。
 void ArchiveStatus() {
   using namespace anydiva::menu_settings;
@@ -188,6 +205,7 @@ int main(int argc, char** argv) {
     Timeout();
     DisplayAndGraphics();
     RootCommands();
+    RenderResolution();
     ArchiveStatus();
     if (argc == 2)
       RoundTrip(argv[1]);

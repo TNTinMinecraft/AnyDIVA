@@ -27,7 +27,7 @@ target_sources(diva_core PRIVATE
   resources/dsc.cc resources/dsc_projection.cc resources/dsc_sampling.cc
   resources/a3dc.cc resources/edit_camera_clock.cc
   debug/audit.cc
-  menu/menu_locale.cc menu/menu_font.cc menu/option_text.cc
+  menu/catalog_common.cc menu/menu_locale.cc menu/menu_font.cc menu/option_text.cc
   gameplay/rhythm.cc gameplay/rhythm_frame.cc gameplay/rhythm_hold.cc
   gameplay/rhythm_slide.cc
   gameplay/scores.cc gameplay/progression.cc
@@ -54,13 +54,13 @@ target_sources(diva_core PRIVATE
   pipeline/mip_chain.cc pipeline/particle_upload.cc
 )
 
-if(NOT ANYDIVA_DESKTOP)
+if(NOT TARGET diva_desktop)
   return()
 endif()
 
-# bgfx、SDL 和 ImGui 调用留在桌面层。
+# 共用 bgfx、SDL 和 ImGui 图形层。
 target_sources(diva_desktop PRIVATE
-  pipeline/render.cc pipeline/captions.cc pipeline/pipeline.cc pipeline/targets.cc
+  pipeline/imgui_bgfx.cc pipeline/texture.cc pipeline/render.cc pipeline/captions.cc pipeline/pipeline.cc pipeline/targets.cc
   pipeline/scene.cc pipeline/face_meter.cc pipeline/shadows.cc pipeline/materials.cc pipeline/geometry.cc pipeline/video.cc
   pipeline/effects.cc pipeline/lens.cc pipeline/post.cc pipeline/inspection.cc
   media/media.cc media/menu_audio.cc media/hitsound.cc
@@ -73,15 +73,20 @@ target_sources(diva_desktop PRIVATE
   menu/rom_custom_controls.cc
   menu/custom_preview.cc menu/shirt_editor.cc menu/library_custom.cc
   pipeline/custom_preview_gpu.cc
-  menu/library.cc menu/library_catalog.cc menu/library_dialogs.cc menu/library_settings.cc
+  menu/library.cc menu/catalog_covers.cc menu/library_catalog.cc menu/library_dialogs.cc menu/library_settings.cc
   menu/library_imgui.cc menu/cast_editor.cc menu/gallery.cc
   gameplay/hud.cc gameplay/hud_canvas.cc gameplay/hud_inspector.cc gameplay/hud_rom.cc
   debug/rig_debug.cc debug/playback_debug.cc debug/debug_dsc.cc
 )
 
 # 播放器负责组织渲染、输入、后台装载和 Live 操作。
-target_sources(AnyDIVA PRIVATE
-  main.cc
+if(ANYDIVA_DESKTOP)
+  target_sources(AnyDIVA PRIVATE main.cc)
+  set(player_target AnyDIVA)
+else()
+  set(player_target anydiva_catalog)
+endif()
+target_sources(${player_target} PRIVATE
   player/player.cc player/library_reload.cc player/playback_pacer.cc player/show.cc player/interaction.cc player/live_cast.cc player/branch.cc
   player/scene_upload.cc player/composition.cc player/overlay.cc player/diagnostics.cc
   player/capture.cc player/movie_result.cc

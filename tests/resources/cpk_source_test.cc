@@ -1,5 +1,10 @@
 #include "cpk/mml_cpk.h"
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -11,6 +16,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+
+#include "resources/cpk_reader.h"
 
 namespace {
 namespace fs = std::filesystem;
@@ -70,8 +77,7 @@ struct Fixture {
   }
 };
 
-void CheckPages(const fs::path& file) {
-  mml::CpkSource source(file);
+void CheckPages(mml::CpkSource& source) {
   Require(source.Length() == kMembers.size(), "file size");
   std::array<char, 16> page;
   auto read = [&](std::uint64_t start, std::uint64_t stored,
@@ -103,6 +109,59 @@ void CheckPages(const fs::path& file) {
   const auto n = source.Read(0, 48, 0, all);
   Require(std::string_view(all.data(), n) == kText, "full read after error");
 }
+
+#ifndef _WIN32
+void CheckDescriptor(const Fixture& input) {
+  Reject([] { mml::CpkSource source(-1); }, "invalid fd accepted");
+  int ends[2];
+  Require(::pipe(ends) == 0, "create pipe");
+  ::close(ends[1]);
+  Reject([&] { mml::CpkSource source(ends[0]); }, "pipe accepted");
+  Require(::close(ends[0]) == 0, "pipe unexpectedly closed");
+
+  const int file = ::open(input.file.c_str(), O_RDONLY);
+  Require(file >= 0 && ::lseek(file, 7, SEEK_SET) == 7, "open borrowed fd");
+  mml::CpkSource source(file);
+  CheckPages(source);
+  Require(::lseek(file, 0, SEEK_CUR) == 7, "changed host file position");
+
+  // 本夹具只有成员，没有包头。读取索引失败后新建的描述符必须归还。
+  const int free_slot = ::dup(file);
+  Require(free_slot >= 0 && ::close(free_slot) == 0, "probe fd slot");
+  Reject([&] { anydiva::CpkReader invalid("bad.cpk", file); },
+         "invalid index accepted");
+  const int next = ::dup(file);
+  Require(next == free_slot, "descriptor leaked on failure");
+  ::close(next);
+  Require(::close(file) == 0, "borrowed fd unexpectedly closed");
+  CheckPages(source);
+
+  // 模拟挂载后文件被截断。短读不能返回部分结果，恢复后定位仍正确。
+  input.Save(17);
+  std::array<char, 48> page;
+  Reject([&] { source.Read(0, 48, 0, page); }, "unexpected EOF accepted");
+  input.Save(kMembers.size());
+  CheckPages(source);
+}
+
+void CheckLargeOffset(const fs::path& path) {
+  if (sizeof(off_t) < 8)
+    return;
+  constexpr std::uint64_t start = (std::uint64_t{1} << 32) + 4096;
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.seekp(start).write(reinterpret_cast<const char*>(kMembers.data()), 48);
+  out.close();
+  Require(out.good(), "write sparse fixture");
+  const int fd = ::open(path.c_str(), O_RDONLY);
+  Require(fd >= 0, "open sparse fixture");
+  mml::CpkSource source(fd);
+  ::close(fd);
+  Require(source.Length() == start + 48, "64-bit length");
+  std::array<char, 48> bytes;
+  const auto count = source.Read(start, 48, 0, bytes);
+  Require(std::string_view(bytes.data(), count) == kText, "64-bit offset");
+}
+#endif
 }  // namespace
 
 int main() {
@@ -111,7 +170,14 @@ int main() {
     input.Save(15);
     Reject([&] { mml::CpkSource source(input.file); }, "short file accepted");
     input.Save(kMembers.size());
-    CheckPages(input.file);
+    {
+      mml::CpkSource source(input.file);
+      CheckPages(source);
+    }
+#ifndef _WIN32
+    CheckDescriptor(input);
+    CheckLargeOffset(input.file);
+#endif
     std::cout << "CPK source OK\n";
     return 0;
   } catch (const std::exception& error) {

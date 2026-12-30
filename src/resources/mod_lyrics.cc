@@ -35,7 +35,8 @@ std::vector<LyricCue> Bind(const std::vector<mod_lyrics::Entry>& rows,
   auto line = verses.begin();
   for (const auto& row : rows) {
     // 表的零点为原始 DSC 的 TIME 0。不同难度可使用不同的 MUSIC_PLAY 原点。
-    const double seconds = row.nanoseconds * 1.e-9 - timeline.music_start;
+    // 用精确的整数除数，避免 ARM64 融合乘减令整秒事件稍晚于采样点。
+    const double seconds = row.nanoseconds / 1.e9 - timeline.music_start;
     if (seconds > timeline.end_time + 1.e-5)
       return {};
     int id = -1;

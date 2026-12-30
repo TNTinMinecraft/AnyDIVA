@@ -1,7 +1,9 @@
 #include "media/media.h"
 
+#ifndef ANYDIVA_NO_VPX
 #include <vpx/vp8dx.h>
 #include <vpx/vpx_decoder.h>
+#endif
 
 #include <SDL.h>
 
@@ -283,6 +285,18 @@ bool Audio::SwitchMix(Audio& standby) noexcept {
 }
 
 // 以剩余字节数反推音轨进度。每个立体声帧占四字节，队列可包含曲首前的静音。
+double Audio::DeviceCursor() const {
+  return HasBacking()
+             ? double(rendered_frame_.load(std::memory_order_relaxed)) / rate_
+             : Duration() - SDL_GetQueuedAudioSize(device_) / (4.0 * rate_);
+}
+
+double Audio::OutputPosition() const {
+  if (!device_ || SDL_GetAudioDeviceStatus(device_) == SDL_AUDIO_STOPPED)
+    throw std::runtime_error("Sync trace lost its audio output device");
+  return DeviceCursor();
+}
+
 double Audio::Cursor() const {
   if (device_) {
     auto now = Clock::now();
@@ -297,12 +311,8 @@ double Audio::Cursor() const {
     last_tick_ = now;
     // Seek() 保留精确秒数，队列却只能从整采样帧开始。第一帧尚未消耗时，不能退回前一视频帧。
     // 显式回跳会重新设置 last_cursor_，只在同一次连续播放中限制时钟单调递增。
-    const double cursor =
-        HasBacking()
-            ? double(rendered_frame_.load(std::memory_order_relaxed)) / rate_
-            : Duration() - SDL_GetQueuedAudioSize(device_) / (4.0 * rate_);
-    last_cursor_ =
-        EstimateAudioCursor(last_cursor_, cursor, elapsed, Duration(), rate_);
+    last_cursor_ = EstimateAudioCursor(last_cursor_, DeviceCursor(), elapsed,
+                                       Duration(), rate_);
     return last_cursor_;
   }
   return std::min(
@@ -431,6 +441,21 @@ void Audio::Pause(bool value) {
   playing_ = !value;
 }
 
+#ifdef ANYDIVA_NO_VPX
+// 仅预录的 USM 视频层依赖 libvpx。让调用方按现有逻辑处理不可用的视频层，
+// 保留实时 3D 演出、菜单和 OGG 音轨。
+struct Movie::Stream {};
+
+Movie::Movie(const fs::path&, bool i420) : planar_(i420) {
+  throw std::runtime_error("当前版本不支持 VP9 视频");
+}
+
+Movie::~Movie() = default;
+
+bool Movie::Sample(double, bool, double) {
+  return false;
+}
+#else
 // IVF 帧长度、帧率分子分母和时间戳分量均按小端序读取。
 static uint32_t Le32(const uint8_t* p) {
   return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24;
@@ -861,4 +886,5 @@ bool Movie::Sample(double seconds, bool wait, double cut_delay) {
     ++frame;
   return !pixels.empty();
 }
+#endif  // ANYDIVA_NO_VPX
 }  // namespace anydiva

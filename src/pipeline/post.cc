@@ -308,7 +308,7 @@ void Pipeline::Impl::Present(double time, const StageScene* stage) {
   WriteStageMonitor(current);
   if (photo_slot == SceneMaterial::kStageMonitorSlot)
     return;
-  // 常规 1088 行目标由最后一次线性采样映射回 1080 行，不走超采样滤波。
+  // 仅在实际场景大于输出视口时使用超采样滤波。
   if (scale > 0 && (w > out_w || h > out_h)) {
     Prepare(kDownsample, "SSAA resolve", out_w, out_h, false, Format::RGBA8);
     Quad(kDownsample, resolve, target[current].tex,

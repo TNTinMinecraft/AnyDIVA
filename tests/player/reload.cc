@@ -10,6 +10,7 @@
 #include "app/preferences.h"
 #include "menu/menu_language.h"
 #include "menu/settings_layout.h"
+#include "pipeline/pipeline.h"
 #include "pipeline/render.h"
 #include "player/checks.h"
 #include "player/library_reload.h"
@@ -66,17 +67,23 @@ void TestReload(LibraryHost& host, const Options& options, Renderer& renderer) {
     const auto source = host->rom.source;
     const auto old_options = options.prefs;
     const auto old_language = options.menu_language;
+    const int old_percent = host->menu.RenderPercent();
+    const int scene_percent = renderer.Graphics().Settings().quality.percent;
     const bool old_dlc = options.assets.dlc;
     std::weak_ptr<AssetMount> previous = host->rom.mount;
     draw();
     const bool resource_menu = host->menu.RomMode();
     host->menu.Key(SDLK_o, false);
     draw();
-    // ROM options now opens the resource-backed extended page. Language is
-    // row 4 there, while the old ImGui transaction used the enum value 5.
-    const int language_row = resource_menu ? 4 : menu_settings::kLanguage;
-    for (int i = 0; i < language_row; ++i)
+    // 原版扩展页没有 ImGui 的窗口模式行。
+    const int language_row = menu_settings::kLanguage - int(resource_menu);
+    for (int i = 0; i < language_row; ++i) {
+      if (i == menu_settings::kRenderPercent && expected != Result::kCommitted)
+        host->menu.Key(
+            scene_percent == SceneQuality::kMinPercent ? SDLK_RIGHT : SDLK_LEFT,
+            false);
       host->menu.Key(SDLK_DOWN, false);
+    }
     const int steps = Language(target) - Language(old_language);
     for (int i = 0; i < std::abs(steps); ++i)
       host->menu.Key(steps > 0 ? SDLK_RIGHT : SDLK_LEFT, false);
@@ -95,6 +102,9 @@ void TestReload(LibraryHost& host, const Options& options, Renderer& renderer) {
       host->menu.Key(SDLK_ESCAPE, false);
     Require(options.prefs == old_options && host->rom.root == old_root,
             "Changed mount before transaction finished");
+    Require(host->menu.RenderPercent() == old_percent &&
+                renderer.Graphics().Settings().quality.percent == scene_percent,
+            "Changed resolution while reload was pending");
     draw(name + "-pending");
     const auto start = std::chrono::steady_clock::now();
     int frames = 0;
@@ -132,6 +142,8 @@ void TestReload(LibraryHost& host, const Options& options, Renderer& renderer) {
       Require(
           host->rom.root == old_root && options.prefs == old_options &&
               options.assets.dlc == old_dlc &&
+              host->menu.RenderPercent() == old_percent &&
+              renderer.Graphics().Settings().quality.percent == scene_percent &&
               options.menu_language == old_language &&
               (host->menu.error.empty() == (expected == Result::kCancelled)),
           "Failed or cancelled reload did not roll back");

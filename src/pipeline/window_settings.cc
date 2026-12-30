@@ -26,6 +26,8 @@ bool Renderer::ChangeWindow(WindowChoice choice) {
   const auto before = CurrentWindow();
   if (before == choice)
     return true;
+  if (!OwnsWindow())
+    return false;
   SDL_DisplayMode mode{};
   if (choice.mode == 2) {
     SDL_DisplayMode desired{};
@@ -80,7 +82,6 @@ bool Renderer::ChangeWindow(WindowChoice choice) {
       SDL_SetWindowPosition(window_, x, y);
     }
   }
-  fullscreen_ = CurrentWindow().mode != 0;
   return ok;
 }
 }  // namespace anydiva

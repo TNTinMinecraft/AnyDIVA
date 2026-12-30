@@ -15,6 +15,10 @@ class CpkReader {
   CpkReader(const CpkReader&) = delete;
   CpkReader& operator=(const CpkReader&) = delete;
   explicit CpkReader(const std::filesystem::path& path);
+#ifndef _WIN32
+  /// label 仅供诊断，文件内容始终从借入描述符的副本读取。
+  CpkReader(const std::filesystem::path& label, int borrowed_fd);
+#endif
   ~CpkReader();
   const std::vector<std::string>& Names() const;
   const std::filesystem::path& Path() const;

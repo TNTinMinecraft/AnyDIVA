@@ -626,8 +626,9 @@ struct CastEditor::Draft {
     ImGui::SeparatorText("演出位置");
     float line = ImGui::GetTextLineHeight();
     auto area = ImGui::GetContentRegionAvail();
-    float row =
-        std::clamp((area.y - line - 12) / slots.size() - 5, 2 * line + 2, 74.f);
+    const float minimum = 2 * line + 2;
+    float row = std::clamp((area.y - line - 12) / slots.size() - 5, minimum,
+                           std::max(minimum, 74.f));
     for (int n = 0; n < int(slots.size()); ++n) {
       auto& look = preview.at(slots[n]);
       ImGui::PushID(n);

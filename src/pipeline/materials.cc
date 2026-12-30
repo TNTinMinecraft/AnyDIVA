@@ -212,8 +212,8 @@ Pipeline::Impl::TextureId Pipeline::Impl::MaterialTexture(const Geometry& gpu,
   return white;
 }
 
-void Pipeline::Impl::BindInstance(const BatchMaterial& b,
-                                  const Instance& inst) {
+void Pipeline::Impl::BindInstance(const BatchMaterial& b, const Instance& inst,
+                                  bool shadow_pass) {
   const auto& m = b.m;
   const bool screen_ready = target[kMovieScreen].draws != 0;
   // 原始贴图的 V=0 对应画面下缘。GL 底部原点直接采样，D3D、Vulkan 等顶部原点翻一次。
@@ -239,16 +239,23 @@ void Pipeline::Impl::BindInstance(const BatchMaterial& b,
   opacity_map.Bind(7,
                    MaterialTexture(b.gpu, inst.opacity, m.opacity_frame_slot),
                    kAniso | WrapFlags(m.opacity_clamp_u, m.opacity_clamp_v));
-  material.Set(b.sample);
+  // 每次提交只写一次 uniform。阴影通道按覆盖率裁剪，不读取透明发片的混合权重。
+  if (shadow_pass) {
+    mirror.Set(kZero);
+    material.Set({(b.blend || b.batch.alpha_test) ? .5f : 0.f, 0, 1, 0});
+  } else {
+    material.Set(b.sample);
+  }
   const bool use_mask =
       inst.opacity >= 0 && (!b.tights || (b.weave && !inst.morph));
-  layers.Set({inst.combine, float(use_mask), float(flipped(m.frame_slot)),
-              float(flipped(m.second_frame_slot))});
+  layers.Set(shadow_pass && b.tights ? kZero
+                                     : V{inst.combine, float(use_mask),
+                                         float(flipped(m.frame_slot)),
+                                         float(flipped(m.second_frame_slot))});
   // Steam 保留顶点 HDR。调试开关允许按 C# 的 [0,2] 范围截断，以便单独对照。
   layer_opts.Set({float(flipped(m.opacity_frame_slot)), 0,
                   float(!toon && !b.actor && !opt.vertex_hdr),
                   float(b.tights)});
-  mirror.Set(kZero);
 }
 
 void Pipeline::Impl::BindLighting(const BatchMaterial& b, const Instance& inst,
@@ -284,7 +291,7 @@ void Pipeline::Impl::BindLighting(const BatchMaterial& b, const Instance& inst,
   fill.Set(Vec(l.ambient));
   mirror.Set(reflected ? clip : kZero);
   // 舞台镜像网格已翻转，和角色共用裁剪平面，但仅角色需要顶点镜像变换。
-  plane.Set(reflected || b.batch.reflection_only ? clip : kZero);
+  plane.Set(scatter ? kZero : clip);
   // 手工镜像几何体的裁剪方向与主通道一致，但不能使用主通道的顶点光照。
   const float mirror_mode = b.batch.reflection_only ? -1.f : float(reflected);
   prepass.Set(
@@ -352,7 +359,6 @@ void Pipeline::Impl::BindMaterial(const BatchMaterial& b,
   const auto& m = b.m;
   const auto& l = b.character ? params.character : params.stage;
   const auto& key_color = resident->colors[b.character ? 0 : 1];
-  plane.Set(clip);
   normal_map.Bind(1, MaterialTexture(b.gpu, inst.bump), b.wrap);
   reflection.Bind(4, reflections ? target[kMirrorBlur].tex : white);
   scattering.Bind(5, sss ? target[kScatterBlur].tex : white);
@@ -433,8 +439,7 @@ void Pipeline::Impl::SubmitPrepasses(const BatchMaterial& b,
   constexpr uint64_t pre_state =
       kColor | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_GEQUAL;
   if (b.actor && shadows && CastsShadow(b.batch)) {
-    BindInstance(b, inst);
-    // 两种画风的透明发片都按纹理覆盖率裁剪，不用主通道的混合权重。
+    BindInstance(b, inst, true);
     const bool second = shadow_layout.split && b.batch.shadow_index == 1;
     const int width = shadow_layout.split ? shadow_size / 2 : shadow_size;
     // 共享同一张深度贴图，平移只对本次阴影提交生效。分区边缘各保留一个空像素。
@@ -447,9 +452,7 @@ void Pipeline::Impl::SubmitPrepasses(const BatchMaterial& b,
       bgfx::setTransform(matrix.data());
     }
     bgfx::setScissor((second ? width : 0) + 1, 1, width - 2, shadow_size - 2);
-    material.Set({(b.blend || b.batch.alpha_test) ? .5f : 0.f, 0, 1, 0});
-    if (b.tights)
-      layers.Set(kZero);
+
     Submit(kShadow, shadow,
            kColor | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LEQUAL | b.cull);
   }

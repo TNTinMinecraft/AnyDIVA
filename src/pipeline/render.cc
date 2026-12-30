@@ -8,13 +8,15 @@
 #include <stdexcept>
 #include <utility>
 
-#include <bgfx/embedded_shader.h>
 #include <bx/math.h>
 #include <imgui_impl_sdl2.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
-#include "material.bin.h"
 #include "pipeline/pipeline.h"
 #include "platform/native_window.h"
+#include "platform/window_input.h"
 #include "resources/rom.h"
 #include "scene/view_camera.h"
 #include "sprites/sprites_canvas.h"
@@ -24,7 +26,6 @@
 
 namespace anydiva {
 namespace {
-constexpr float kFlat[4]{};
 constexpr uint16_t kBackground = 0, kBackSprites = 1, kBackComposite = 2;
 constexpr uint16_t kFrontSprites = 97, kForeground = 98, kFrontComposite = 99,
                    kHudSprites = 100, kHudComposite = 101,
@@ -45,16 +46,6 @@ constexpr uint64_t kColor = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
 constexpr uint32_t kResetFlags = BGFX_RESET_VSYNC | BGFX_RESET_MAXANISOTROPY;
 constexpr uint32_t kClamp = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 
-// 统一二维图层的左上角原点和像素坐标。顺序提交保证遮罩及透明图块遵循原始层级。
-void Ortho(uint16_t view, int w, int h) {
-  float matrix[16];
-  bx::mtxOrtho(matrix, 0, float(w), float(h), 0, 0, 100.f, 0,
-               bgfx::getCaps()->homogeneousDepth);
-  bgfx::setViewTransform(view, nullptr, matrix);
-  bgfx::setViewRect(view, 0, 0, uint16_t(w), uint16_t(h));
-  bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
-}
-
 // 优先加载用户指定的字体，再为系统字体补常用日文字形。未指定且无可用字体才用 ImGui 默认字体。
 void LoadFonts(const std::filesystem::path& requested) {
   auto& io = ImGui::GetIO();
@@ -63,6 +54,7 @@ void LoadFonts(const std::filesystem::path& requested) {
   if (path.empty()) {
     for (auto file :
          {"C:/Windows/Fonts/msyh.ttc", "/System/Library/Fonts/PingFang.ttc",
+          "/System/Library/Fonts/STHeiti Light.ttc",
           "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"}) {
       if (std::filesystem::is_regular_file(file)) {
         path = file;
@@ -92,33 +84,50 @@ void LoadFonts(const std::filesystem::path& requested) {
                               kRange);
   }
   // 语言选择器始终显示每种语言的自称，韩文也应在初次切换前可用。
-  if (std::filesystem::is_regular_file("C:/Windows/Fonts/malgun.ttf")) {
+  for (auto file : {"C:/Windows/Fonts/malgun.ttf",
+                    "/System/Library/Fonts/AppleSDGothicNeo.ttc"}) {
+    if (!std::filesystem::is_regular_file(file))
+      continue;
     static const ImWchar kHangul[]{0x3131, 0x3163, 0xac00, 0xd7a3, 0};
     cfg.MergeMode = true;
-    fonts->AddFontFromFileTTF("C:/Windows/Fonts/malgun.ttf", 20.f, &cfg,
-                              kHangul);
+    fonts->AddFontFromFileTTF(file, 20.f, &cfg, kHangul);
+    break;
   }
 }
+
 }  // namespace
 
 // bgfx 可能在内部渲染线程触发回调。State 必须存活到 shutdown 返回，不能从回调访问 ImGui。
 struct Renderer::State final : bgfx::CallbackI {
   std::atomic<size_t> saved{};
-  SDL_Window* window{};
+  SDL_Window* owned_window{};
   bgfx::SwapChain chain;
-  bool bgfx_ready{}, imgui_ready{};
+  int test_scale{};
+  bool dense_fonts{};
+  bool owns_host{}, bgfx_ready{}, imgui_ready{};
 
   // bgfx 致命错误不允许恢复。先刷出文件和行号，避免崩溃时丢失最后的诊断。
   void fatal(const char* file, uint16_t line, bgfx::Fatal::Enum,
              const char* message) override {
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_FATAL, "AnyDIVA", "%s(%u) %s", file,
+                        unsigned(line), message);
+#else
     std::cerr << file << '(' << line << ") " << message << std::endl;
+#endif
     std::abort();
   }
 
   // 保留后端的格式字符串和原始可变参数，写到独立诊断流。
   void traceVargs(const char*, uint16_t, const char* format,
                   va_list args) override {
+#ifdef __ANDROID__
+    // 驱动可能在每帧重复输出相同的性能提示，只在启用 SDL 渲染调试时记录。
+    if (SDL_LogGetPriority(SDL_LOG_CATEGORY_RENDER) <= SDL_LOG_PRIORITY_DEBUG)
+      __android_log_vprint(ANDROID_LOG_DEBUG, "bgfx", format, args);
+#else
     std::vfprintf(stderr, format, args);
+#endif
   }
 
   // 回调内完成 BGRA/RGBA 转换，按真实行距与翻转标志写 PNG。写入失败不增加成功计数。
@@ -166,47 +175,52 @@ struct Renderer::State final : bgfx::CallbackI {
   ~State() {
     if (imgui_ready)
       ImGui_ImplSDL2_Shutdown();
-    if (ImGui::GetCurrentContext())
+    if (owns_host && ImGui::GetCurrentContext())
       ImGui::DestroyContext();
     if (bgfx_ready)
       bgfx::shutdown();
-    if (window)
-      SDL_DestroyWindow(window);
-    SDL_Quit();
+    if (owned_window)
+      SDL_DestroyWindow(owned_window);
+    if (owns_host)
+      SDL_Quit();
   }
 };
 
-// 根据实际后端选择嵌入的着色器。链接后由 bgfx 接管两枚着色器句柄。
-bgfx::ProgramHandle MakeProgram(const char* vs, const char* fs) {
-  auto api = bgfx::getRendererType();
-  auto program = bgfx::createProgram(
-      bgfx::createEmbeddedShader(materialShaders, api, vs),
-      bgfx::createEmbeddedShader(materialShaders, api, fs), true);
-  if (!bgfx::isValid(program))
-    throw std::runtime_error(std::string("Missing bgfx program: ") + fs);
-  return program;
-}
-
 Renderer::Renderer(const std::string& backend, bool hidden,
                    const std::filesystem::path& font_path, int msaa, int width,
-                   int height)
+                   int height, int test_scale)
     : state_(std::make_unique<State>()) {
+  state_->owns_host = true;
+  state_->test_scale = test_scale;
   SDL_SetMainReady();
   SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0)
     throw std::runtime_error(SDL_GetError());
-  window_ = state_->window = SDL_CreateWindow(
-      "AnyDIVA", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
-      SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN));
-  if (!window_)
-    throw std::runtime_error(SDL_GetError());
+  window_ = state_->owned_window = platform::CreateNativeWindow(
+      "AnyDIVA", width, height,
+      SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN),
+      !hidden);
   SDL_SetWindowMinimumSize(window_, 920, 560);
-  SDL_GetWindowSize(window_, &w_, &h_);
+  Initialize(backend, msaa, font_path);
+}
+
+Renderer::Renderer(SDL_Window* window, const std::string& backend, int msaa)
+    : state_(std::make_unique<State>()), window_(window) {
+  if (!window_ || !ImGui::GetCurrentContext() ||
+      !ImGui::GetIO().BackendPlatformUserData)
+    throw std::invalid_argument(
+        "Renderer requires an SDL window and ImGui backend");
+  Initialize(backend, msaa, {});
+}
+
+void Renderer::Initialize(const std::string& backend, int msaa,
+                          const std::filesystem::path& font_path) {
+  const int test_scale = state_->test_scale;
   bgfx::Init init;
-  platform::ConfigureNativeWindow(window_, backend, init);
+  platform::ConfigureNativeWindow(window_, backend, init, test_scale);
   init.callback = state_.get();
-  init.swapChain.width = w_;
-  init.swapChain.height = h_;
+  w_ = int(init.swapChain.width);
+  h_ = int(init.swapChain.height);
   init.reset = kResetFlags;
   init.swapChain.flags |= msaa == 4   ? BGFX_SWAP_CHAIN_MSAA_X4
                           : msaa == 2 ? BGFX_SWAP_CHAIN_MSAA_X2
@@ -216,42 +230,39 @@ Renderer::Renderer(const std::string& backend, bool hidden,
     throw std::runtime_error("Cannot initialize bgfx " + backend);
   state_->bgfx_ready = true;
   auto actual = bgfx::getRendererType();
+  int logical_w, logical_h;
+  SDL_GetWindowSize(window_, &logical_w, &logical_h);
+#ifdef __ANDROID__
+  __android_log_print(ANDROID_LOG_INFO, "AnyDIVA",
+                      "SDL2 / bgfx %s / ImGui %s (%dx%d)", Backend(),
+                      ImGui::GetVersion(), w_, h_);
+#else
   std::cout << "AnyDIVA / " << this->Backend() << " / " << w_ << "x" << h_
-            << std::endl;
+            << " / window=" << logical_w << "x" << logical_h;
+  if (test_scale)
+    std::cout << " / simulated=" << test_scale << "x";
+  std::cout << std::endl;
+#endif
   if (init.type != bgfx::RendererType::Count && init.type != actual)
     throw std::runtime_error("Requested backend unavailable: " + backend);
-  program_ = MakeProgram("vs_material", "fs_material");
   sprite_program_ = MakeProgram("vs_material", "fs_aet");
-  lyric_program_ = MakeProgram("vs_material", "fs_lyrics");
   sprite_mask_ =
       bgfx::createUniform("s_spriteMask", bgfx::UniformType::Sampler);
   sprite_rows_ =
       bgfx::createUniform("u_spriteRows", bgfx::UniformType::Vec4, 4);
   pipeline_ = std::make_unique<Pipeline>();
-  sampler_ = bgfx::createUniform("s_texColor", bgfx::UniformType::Sampler);
-  material_ = bgfx::createUniform("u_material", bgfx::UniformType::Vec4);
-  ui_layout_.begin()
-      .add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float)
-      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
-      .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
-      .end();
-  IMGUI_CHECKVERSION();
-  ImGui::CreateContext();
-  ImGui::StyleColorsDark();
-  if (!ImGui_ImplSDL2_InitForOther(window_))
-    throw std::runtime_error("ImGui SDL2 init failed");
-  state_->imgui_ready = true;
-  auto& io = ImGui::GetIO();
-  io.IniFilename = nullptr;
-  io.BackendRendererName = "AnyDIVA/bgfx";
-  io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
-  LoadFonts(font_path);
-  unsigned char* rgba;
-  int tw, th;
-  io.Fonts->GetTexDataAsRGBA32(&rgba, &tw, &th);
-  font_.Update(tw, th, rgba);
-  io.Fonts->SetTexID(font_.Id());
-  io.Fonts->ClearTexData();
+  if (state_->owns_host) {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::StyleColorsDark();
+    if (!ImGui_ImplSDL2_InitForOther(window_))
+      throw std::runtime_error("ImGui SDL2 init failed");
+    state_->imgui_ready = true;
+    LoadFonts(font_path);
+  }
+  gui_.Init();
+  state_->dense_fonts = w_ > logical_w || h_ > logical_h;
+  UploadFonts();
   uint8_t pixel[] = {255, 255, 255, 255};
   white_.Update(1, 1, pixel);
   bgfx::setViewClear(kBackground, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH,
@@ -269,6 +280,10 @@ Renderer::Renderer(const std::string& backend, bool hidden,
   bgfx::setViewName(kOverlay, "Dear ImGui / HUD");
 }
 
+void Renderer::UploadFonts() {
+  gui_.UploadFonts(state_->dense_fonts);
+}
+
 Renderer::~Renderer() {
   if (bgfx::isValid(sprite_mask_))
     bgfx::destroy(sprite_mask_);
@@ -276,24 +291,26 @@ Renderer::~Renderer() {
     bgfx::destroy(sprite_rows_);
   if (bgfx::isValid(sprite_program_))
     bgfx::destroy(sprite_program_);
-  if (bgfx::isValid(lyric_program_))
-    bgfx::destroy(lyric_program_);
-  if (bgfx::isValid(material_))
-    bgfx::destroy(material_);
-  if (bgfx::isValid(sampler_))
-    bgfx::destroy(sampler_);
-  if (bgfx::isValid(program_))
-    bgfx::destroy(program_);
 }
 
 const char* Renderer::Backend() const {
   return bgfx::getRendererName(bgfx::getRendererType());
 }
 
+bool Renderer::OwnsWindow() const {
+  return state_->owns_host;
+}
+
+bool Renderer::IsFullscreen() const {
+  return (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
 void Renderer::ToggleFullscreen() {
-  if (!SDL_SetWindowFullscreen(window_,
-                               fullscreen_ ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP))
-    fullscreen_ = !fullscreen_;
+  // 宿主维护自己的沉浸模式和安全区，SDL 切换全屏会重建 Surface。
+  if (!OwnsWindow())
+    return;
+  SDL_SetWindowFullscreen(window_,
+                          IsFullscreen() ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
 }
 
 void Renderer::CycleMsaa() {
@@ -314,23 +331,24 @@ int Renderer::CurrentMsaa() const {
 }
 
 bool Renderer::begin() {
-  int width, height;
-  SDL_GetWindowSize(window_, &width, &height);
-  if (width <= 0 || height <= 0 ||
+  // 将窗口移到不同缩放的屏幕时，逻辑大小可能不变。
+  const auto size = platform::MeasureWindow(window_, state_->test_scale);
+  if (size.width <= 0 || size.height <= 0 || size.pixel_width <= 0 ||
+      size.pixel_height <= 0 ||
       (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED))
     return false;
-  if (w_ != width || h_ != height) {
-    w_ = width;
-    h_ = height;
-    state_->chain.width = w_;
-    state_->chain.height = h_;
-    bgfx::reset(kResetFlags, &state_->chain);
+  size.Resize(state_->chain, kResetFlags);
+  w_ = size.pixel_width;
+  h_ = size.pixel_height;
+  if (!state_->dense_fonts && (w_ > size.width || h_ > size.height)) {
+    gui_.UploadFonts(true);
+    state_->dense_fonts = true;
   }
   camera.valid = false;
   pipeline_->ResetFrame();
-  Ortho(kBackground, w_, h_);
+  SetUiProjection(kBackground, w_, h_);
   bgfx::touch(kBackground);
-  ImGui_ImplSDL2_NewFrame();
+  platform::PrepareUiFrame(window_, size);
   ImGui::NewFrame();
   return true;
 }
@@ -399,14 +417,12 @@ void Renderer::LogPipeline(const std::string& path) const {
 void Renderer::Backdrop(const Texture& movie) {
   if (!movie)
     return;
-  bgfx::setTexture(0, sampler_, movie.Get(), kClamp);
-  bgfx::setUniform(material_, kFlat);
-  VideoQuad(program_, kBackground, BGFX_STATE_BLEND_ALPHA);
+  VideoQuad(gui_.BindFlat(movie.Get()), kBackground, BGFX_STATE_BLEND_ALPHA);
 }
 
 void Renderer::LoadingBackground() {
   // 同时清掉宽屏黑边上的演出内容。此 view 只在加载期间提交。
-  Ortho(kLoadingComposite, w_, h_);
+  SetUiProjection(kLoadingComposite, w_, h_);
   bgfx::setViewClear(kLoadingComposite, BGFX_CLEAR_COLOR, 0x101826ff);
   bgfx::touch(kLoadingComposite);
 }
@@ -419,9 +435,7 @@ void Renderer::LoadingArtwork(AetLayer& cache,
     SubmitAet(cache, draws, kLoadingSprites, kLoadingComposite, false);
     return;
   }
-  bgfx::setTexture(0, sampler_, cpu->Get(), kClamp);
-  bgfx::setUniform(material_, kFlat);
-  VideoQuad(program_, kLoadingComposite, BGFX_STATE_BLEND_ALPHA);
+  VideoQuad(gui_.BindFlat(cpu->Get()), kLoadingComposite, BGFX_STATE_BLEND_ALPHA);
 }
 
 void Renderer::DrawVideoLayer(const VideoFrame& movie, VideoLayer layer) {
@@ -435,8 +449,8 @@ void Renderer::DrawVideoLayer(const VideoFrame& movie, VideoLayer layer) {
 
 void Renderer::VideoQuad(bgfx::ProgramHandle shader, uint16_t view,
                          uint64_t blend, bool flip) {
-  float width = std::min(float(w_), h_ * 16.f / 9), height = width * 9 / 16,
-        x = (w_ - width) * .5f, y = (h_ - height) * .5f;
+  const auto area = platform::ContentViewport(w_, h_);
+  const float x = area.x, y = area.y, width = area.width, height = area.height;
   ImDrawVert v[] = {{{x, y}, {0, 0}, ~0u},
                     {{x + width, y}, {1, 0}, ~0u},
                     {{x, y + height}, {0, 1}, ~0u},
@@ -445,11 +459,11 @@ void Renderer::VideoQuad(bgfx::ProgramHandle shader, uint16_t view,
     for (auto& vertex : v)
       vertex.uv.y = 1.f - vertex.uv.y;
   bgfx::TransientVertexBuffer vb;
-  bgfx::allocTransientVertexBuffer(&vb, 4, ui_layout_);
+  bgfx::allocTransientVertexBuffer(&vb, 4, gui_.Layout());
   std::memcpy(vb.data, v, sizeof(v));
   bgfx::setVertexBuffer(0, &vb);
   if (view != kBackground)
-    Ortho(view, w_, h_);
+    SetUiProjection(view, w_, h_);
   bgfx::setState(kColor | BGFX_STATE_PT_TRISTRIP | blend);
   bgfx::submit(view, shader);
 }
@@ -563,9 +577,7 @@ void Renderer::SceneAet(AetLayer& cache,
   } else if (cpu) {
     if (!front)
       pipeline_->SpriteBackground(cpu.Get(), false);
-    bgfx::setTexture(0, sampler_, cpu.Get(), kClamp);
-    bgfx::setUniform(material_, kFlat);
-    VideoQuad(program_, composite, kSpriteOver);
+    VideoQuad(gui_.BindFlat(cpu.Get()), composite, kSpriteOver);
   }
 }
 
@@ -589,8 +601,10 @@ void Renderer::SubmitAet(AetLayer& cache,
                             [](const Draw& d) { return d.mode == 6; }));
   if (direct) {
     view = composite;
-    Ortho(view, kScreenW, kScreenH);
-    bgfx::setViewRect(view, 0, 0, uint16_t(w_), uint16_t(h_));
+    SetUiProjection(view, kScreenW, kScreenH);
+    // 暂停和结算的命中使用居中画幅，直绘图块也必须保留相同的上下或左右留白。
+    const auto area = platform::ContentViewport(w_, h_);
+    bgfx::setViewRect(view, area.x, area.y, area.width, area.height);
   } else {
     if (!bgfx::isValid(cache.fb_)) {
       cache.fb_ = bgfx::createFrameBuffer(kScreenW, kScreenH,
@@ -599,7 +613,7 @@ void Renderer::SubmitAet(AetLayer& cache,
       if (!bgfx::isValid(cache.fb_))
         throw std::runtime_error("AET target allocation failed");
     }
-    Ortho(view, kScreenW, kScreenH);
+    SetUiProjection(view, kScreenW, kScreenH);
     bgfx::setViewFrameBuffer(view, cache.fb_);
     bgfx::setViewClear(view, BGFX_CLEAR_COLOR, 0);
     bgfx::touch(view);
@@ -648,10 +662,10 @@ void Renderer::SubmitAet(AetLayer& cache,
     ImDrawVert verts[] = {vertex(q.left, q.top), vertex(q.right, q.top),
                           vertex(q.left, q.bottom), vertex(q.right, q.bottom)};
     bgfx::TransientVertexBuffer vb;
-    bgfx::allocTransientVertexBuffer(&vb, 4, ui_layout_);
+    bgfx::allocTransientVertexBuffer(&vb, 4, gui_.Layout());
     std::memcpy(vb.data, verts, sizeof(verts));
     bgfx::setVertexBuffer(0, &vb);
-    bgfx::setTexture(0, sampler_, tex, kClamp);
+    bgfx::setTexture(0, gui_.Sampler(), tex, kClamp);
     bgfx::setTexture(1, sprite_mask_, mask, kClamp);
     bgfx::setUniform(sprite_rows_, rows, 4);
     const auto blend = cmd.mode == 5             ? add
@@ -666,65 +680,8 @@ void Renderer::SubmitAet(AetLayer& cache,
   // 透过 HDR 场景合成时借用现有离屏图。二维演出仍需要直绘到后景视图。
   if (scene && view == kBackSprites)
     pipeline_->SpriteBackground(bgfx::getTexture(cache.fb_), true);
-  bgfx::setTexture(0, sampler_, bgfx::getTexture(cache.fb_), kClamp);
-  bgfx::setUniform(material_, kFlat);
-  VideoQuad(program_, composite, kSpriteOver,
+  VideoQuad(gui_.BindFlat(bgfx::getTexture(cache.fb_)), composite, kSpriteOver,
             bgfx::getCaps()->originBottomLeft);
-}
-
-void Renderer::Gui(ImDrawData* data) {
-  if (!data || data->TotalVtxCount == 0)
-    return;
-  Ortho(kOverlay, w_, h_);
-  for (auto* list : data->CmdLists) {
-    uint32_t nv = list->VtxBuffer.Size, ni = list->IdxBuffer.Size;
-    if (!nv || !ni)
-      continue;
-    constexpr bool wide = sizeof(ImDrawIdx) == 4;
-    if (bgfx::getAvailTransientVertexBuffer(nv, ui_layout_) < nv ||
-        bgfx::getAvailTransientIndexBuffer(ni, wide) < ni)
-      break;
-    bgfx::TransientVertexBuffer vb;
-    bgfx::TransientIndexBuffer ib;
-    bgfx::allocTransientVertexBuffer(&vb, nv, ui_layout_);
-    bgfx::allocTransientIndexBuffer(&ib, ni, wide);
-    std::memcpy(vb.data, list->VtxBuffer.Data, nv * sizeof(ImDrawVert));
-    std::memcpy(ib.data, list->IdxBuffer.Data, ni * sizeof(ImDrawIdx));
-    for (auto& cmd : list->CmdBuffer) {
-      if (cmd.UserCallback) {
-        if (cmd.UserCallback != ImDrawCallback_ResetRenderState)
-          cmd.UserCallback(list, &cmd);
-        continue;
-      }
-      int x = std::max(0, int(cmd.ClipRect.x)),
-          y = std::max(0, int(cmd.ClipRect.y));
-      int right = std::min(w_, int(std::ceil(cmd.ClipRect.z))),
-          bottom = std::min(h_, int(std::ceil(cmd.ClipRect.w)));
-      if (x >= right || y >= bottom || !cmd.ElemCount || !cmd.GetTexID())
-        continue;
-      bgfx::setScissor(x, y, right - x, bottom - y);
-      bgfx::setVertexBuffer(0, &vb, cmd.VtxOffset, nv - cmd.VtxOffset);
-      bgfx::setIndexBuffer(&ib, cmd.IdxOffset, cmd.ElemCount);
-      bgfx::setTexture(
-          0, sampler_, bgfx::TextureHandle{uint16_t(cmd.GetTexID() - 1)},
-          kClamp | ((cmd.GetTexID() & 0x40000u) ? BGFX_SAMPLER_POINT : 0));
-      if (cmd.GetTexID() & Texture::kGlyphFlag) {
-        // 抓帧 4228 的 EID 2578 在抗锯齿之后叠加字形，只混合 RGB，保留画面 alpha。
-        bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_ALPHA |
-                       BGFX_STATE_MSAA);
-        bgfx::submit(kOverlay, lyric_program_);
-        continue;
-      }
-      // Preview thumbnails display the RGB channels independent of coverage and linear depth.
-      constexpr float preview[4] = {0, 1, 0, 0};
-      constexpr float signed_map[4] = {0, 1, 0, 12};
-      bgfx::setUniform(material_, (cmd.GetTexID() & 0x20000u)   ? signed_map
-                                  : (cmd.GetTexID() & 0x10000u) ? preview
-                                                                : kFlat);
-      bgfx::setState(kColor | BGFX_STATE_BLEND_ALPHA | BGFX_STATE_MSAA);
-      bgfx::submit(kOverlay, program_);
-    }
-  }
 }
 
 Renderer::Submission Renderer::end(const std::string& capture) {
@@ -732,7 +689,7 @@ Renderer::Submission Renderer::end(const std::string& capture) {
   using Millis = std::chrono::duration<float, std::milli>;
   const auto before = Clock::now();
   ImGui::Render();
-  Gui(ImGui::GetDrawData());
+  gui_.Draw(ImGui::GetDrawData(), w_, h_, kOverlay);
   const auto submitted = Clock::now();
   // 当前 bgfx 的 D3D12 默认交换链从上一个颜色缓冲读取截图。
   // 将 PNG 请求放到下一次提交，测光 blit 仍随当前画面提交，两者才属于同一时刻。
@@ -744,11 +701,12 @@ Renderer::Submission Renderer::end(const std::string& capture) {
     if (!previous_buffer)
       bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture.c_str());
   }
-  pipeline_->FrameComplete(bgfx::frame());
+  const auto frame_id = bgfx::frame();
+  pipeline_->FrameComplete(frame_id);
   if (previous_buffer)
     bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture.c_str());
   return {Millis(submitted - before).count(),
-          Millis(Clock::now() - submitted).count()};
+          Millis(Clock::now() - submitted).count(), frame_id};
 }
 
 void Renderer::VerifyCaptures(size_t count) {

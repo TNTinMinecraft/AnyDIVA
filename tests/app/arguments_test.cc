@@ -314,6 +314,42 @@ void Invalid() {
               trace.options.trace_frames == 300,
           "Live trace must not override playback or save preferences");
   Rejects([] { Parse({"--trace-playback", "1"}); });
+  auto sync = Parse({"--pv", "600", "--trace-sync", "--test-scale", "2"});
+  Require(!sync.Interactive() && sync.options.trace_sync &&
+              sync.options.Tracing() && !sync.options.check &&
+              !sync.options.muted && sync.options.trace_volume == 1.f &&
+              sync.options.clean &&
+              sync.options.mode == Mode::kMovie && sync.options.test_scale == 2,
+          "Full sync trace must use the live MV without user preferences");
+  auto prefs = std::make_shared<Preferences>();
+  prefs->stage_volume = .375f;
+  sync.ApplyPreferences(prefs);
+  auto silent = Parse({"--pv", "600", "--mute", "--trace-sync"});
+  silent.ApplyPreferences(prefs);
+  Require(!sync.options.prefs && !silent.options.prefs &&
+              sync.options.trace_volume == prefs->stage_volume &&
+              silent.options.muted && silent.options.trace_volume == 0.f,
+          "Sync audio must respect stage volume and explicit mute");
+  Rejects([] { Parse({"--trace-sync"}); });
+  Rejects([] { Parse({"--pv", "600", "--trace-sync", "--start", "1"}); });
+  Rejects([] { Parse({"--pv", "600", "--trace-sync", "--backend", "noop"}); });
+  Rejects(
+      [] { Parse({"--pv", "600", "--trace-sync", "--trace-playback", "1"}); });
+  Rejects([] { Parse({"--pv", "600", "--trace-sync", "--practice"}); });
+  Rejects([] { Parse({"--pv", "600", "--trace-sync", "--test-scale", "3"}); });
+  Rejects([] { Parse({"--test-scale", "2"}); });
+  const auto fullscreen = Parse({"--pv", "1", "--trace-sync", "--fullscreen"});
+  Require(fullscreen.options.fullscreen && !fullscreen.options.muted &&
+              !fullscreen.Interactive() && !fullscreen.options.check,
+          "Fullscreen trace must use visible live playback");
+  const auto clicks = Parse({"--check-fullscreen-menu", "--test-scale", "2"});
+  Require(clicks.options.check && !clicks.Interactive() &&
+              clicks.options.mode == Mode::kLibrary && clicks.options.test_scale == 2 &&
+              clicks.options.action == "--check-fullscreen-menu",
+          "Fullscreen menu check must not save player preferences");
+  Rejects([] { Parse({"--check", "--fullscreen"}); });
+  Rejects([] { Parse({"--probe", "--fullscreen"}); });
+  Rejects([] { Parse({"--check-fullscreen-menu", "--cpu-aet"}); });
   Rejects(
       [] { Parse({"--pv", "81", "--trace-playback", "2", "--frames", "2"}); });
   Rejects([] { Parse({"--pv", "81", "--trace-playback", "1", "--rhythm"}); });

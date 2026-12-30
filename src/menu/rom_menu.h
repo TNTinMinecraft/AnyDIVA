@@ -17,6 +17,10 @@ namespace sprites {
 struct Draw;
 }
 
+namespace player {
+struct MenuProbe;
+}
+
 /// 原始菜单在 ImGui 帧内生成的 AET 命令。借用到下一次 Compose/Draw 或菜单销毁之前。
 struct RomMenuFrame {
   const std::vector<sprites::Draw>& draws;
@@ -24,6 +28,7 @@ struct RomMenuFrame {
 };
 
 class RomMenu {
+  friend struct player::MenuProbe;
   class State;
   std::unique_ptr<State> state_;
 

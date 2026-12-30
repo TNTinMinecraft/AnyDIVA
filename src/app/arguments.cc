@@ -149,6 +149,8 @@ class Argument {
 bool DisplayFlag(Options& o, std::string_view key) {
   if (key == "--mute")
     o.muted = true;
+  else if (key == "--fullscreen")
+    o.fullscreen = true;
   else if (key == "--debug")
     o.debug = true;
   else if (key == "--debug-rig")
@@ -195,8 +197,13 @@ bool PlaybackOption(Options& o, std::string_view key, const Argument& arg) {
     o.mode = key == "--rhythm" ? Mode::kRhythm : Mode::kPractice;
   } else if (key == "--capture-each") {
     o.capture_each = true;
-  } else if (key == "--trace-playback") {
-    o.trace_frames = Number<int>(arg.Value(), 1, 36000);
+  } else if (key == "--test-scale") {
+    o.test_scale = Number<int>(arg.Value(), 1, 2);
+  } else if (key == "--trace-playback" || key == "--trace-sync") {
+    if (key == "--trace-sync")
+      o.trace_sync = true;
+    else
+      o.trace_frames = Number<int>(arg.Value(), 1, 36000);
     if (o.mode == Mode::kLibrary)
       o.mode = Mode::kMovie;
   } else if (key == "--frame-times" || key == "--frame-clock") {
@@ -244,6 +251,7 @@ bool PlaybackOption(Options& o, std::string_view key, const Argument& arg) {
 
 bool DesktopCheck(std::string_view action) {
   return action == "--check-controls" || action == "--check-menu" ||
+         action == "--check-fullscreen-menu" ||
          action == "--check-branch" || action == "--check-flow" ||
          action == "--check-live" || action == "--check-reload";
 }
@@ -394,9 +402,29 @@ Launch Launch::Parse(std::span<const std::string> argv, const fs::path& home,
     o.start = times.front();
     o.frames = static_cast<int>(times.size());
   }
-  if (o.trace_frames &&
-      (o.check || !o.action.empty() || o.mode != Mode::kMovie || !o.pv))
-    throw std::invalid_argument("--trace-playback requires standalone --pv ID");
+  if (o.Tracing() &&
+      (o.check || !o.action.empty() || !launch.asset_query.empty() ||
+       o.mode != Mode::kMovie || !o.pv))
+    throw std::invalid_argument("Live traces require standalone --pv ID");
+  if (o.trace_sync) {
+    if (o.trace_frames || explicit_start || o.backend == "noop")
+      throw std::invalid_argument(
+          "--trace-sync requires a full MV on a graphics device");
+    if (o.muted)
+      o.trace_volume = 0.f;
+    o.clean = true;
+  }
+  if (o.test_scale && !o.Tracing() && o.action != "--check-live" &&
+      o.action != "--check-fullscreen-menu")
+    throw std::invalid_argument(
+        "--test-scale requires a trace, --check-live or --check-fullscreen-menu");
+  if (o.action == "--check-fullscreen-menu" && o.cpu_aet)
+    throw std::invalid_argument(
+        "--check-fullscreen-menu needs GPU menu tiles, omit --cpu-aet");
+  if (o.fullscreen &&
+      (o.check || !o.action.empty() || !launch.asset_query.empty()))
+    throw std::invalid_argument(
+        "--fullscreen requires a visible player or live trace");
   if (o.capture_each && !o.frames)
     throw std::invalid_argument("--capture-each requires sequential playback");
   if (explicit_capture_fps && !o.frames)
@@ -444,6 +472,8 @@ void Launch::ApplyPreferences(std::shared_ptr<Preferences> prefs) {
     o.menu_language = p.menu_language;
     o.assets.language = o.menu_language == "ja" ? "base" : o.menu_language;
   }
+  if (o.trace_sync && !o.muted)
+    o.trace_volume = p.stage_volume;
   // 离线抽帧使用独立画质、时间和按键设置，不能触发玩家配置保存。
   if (!Interactive())
     return;
@@ -516,16 +546,20 @@ void PrintUsage(std::ostream& output, bool version_only) {
   --omit Shadows,Reflection,Skin,Contour,Dof,Bloom,Exposure,MLAA,Fog,Detail,Ibl,Lens,Particles,Weather,Water,VertexHDR,MovieTextures
   --probe | --audit | --audit-loading | --audit-dsc | --audit-rhythm | --camera-track
   --check | --check-library | --check-menu | --check-flow | --check-live | --check-controls | --check-reload
+  --check-fullscreen-menu      Test ROM menu clicks in desktop fullscreen and windowed mode
   --check-branch | --check-rhythm | --check-misses | --samples 0,10,30
   --sample-steps 0.016,0.032,0.024  Final rhythm update per sample (seconds)
   --frames N --start SECONDS   Offscreen sequential playback check
   --trace-playback N         Record N live MV frames to playback.csv and exit
+  --trace-sync               Trace a full MV at stage volume (--mute for silence)
+  --test-scale 1|2           Override scale for traces, --check-live or --check-fullscreen-menu
   --frame-clock schedule.csv    Replay DSC ns and measured actor M, capture last frame
   --frame-times 1,1.016,1.04   Replay MV at these script times, capture last frame
   --capture-each               Save every step of a sequential playback check
   --capture-fps HZ             Rate for --frames (5 to 360, default 60)
   --meter-hz 0|30|60           Exposure sampling cap (default 0 follows rendering)
   --resolution WIDTHxHEIGHT    Initial client size, e.g. 2560x1440 for original GPU comparisons
+  --fullscreen                 Start in desktop fullscreen without changing display mode
   --mod-lyrics                 Use matching external lyrics for silent mod charts
   --standard-cast              Use each original performer's standard outfit
   --no-lyrics                  Hide lyrics initially, L toggles them in playback

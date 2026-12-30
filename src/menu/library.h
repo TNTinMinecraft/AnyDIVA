@@ -25,6 +25,7 @@
 #include "media/media.h"
 #include "media/menu_audio.h"
 #include "menu/cast_editor.h"
+#include "menu/catalog_covers.h"
 #include "menu/gallery.h"
 #include "menu/rom_menu.h"
 #include "menu/settings_layout.h"
@@ -55,6 +56,7 @@ struct Request {
 /// 切换曲库时只传值和稳定编号。所有表、曲目指针、音频与图集仍归各自的挂载所有。
 struct AssetReload {
   std::string menu_language;
+  int render_percent = SceneQuality::kMaxPercent;
   bool dlc{};          ///< 目标挂载实际使用的值，包含本次启动的命令行覆盖。
   bool dlc_changed{};  ///< 未编辑 DLC 的情况下，不覆盖原本的启动偏好。
   int pv{};
@@ -72,6 +74,7 @@ struct AssetReload {
 /// 维护当前 ROM 的曲库、菜单与播放请求。UI 线程负责派发输入并推进每帧绘制。
 class Library {
   friend class RomMenu;
+  friend struct player::MenuProbe;
   const Rom& rom_;
   const Options& opts_;
   SystemSettings system_;
@@ -79,8 +82,7 @@ class Library {
   std::function<void(bool)> open_assignment_;
   bool preview_options_{};
   Scores& scores_;
-  Covers covers_;
-  std::unordered_map<int, Texture> art_;
+  CatalogCovers covers_;
   // view_ 和 song_ 均借用 rom_.songs。筛选可以使 song_ 为空，原始曲库不会重排。
   std::vector<const Song*> view_;
   int selector_total_{};  ///< 当前曲库在分类前可访问的总数，由 Refresh 统一更新。
@@ -109,6 +111,7 @@ class Library {
   bool cpk_source_{}, dlc_enabled_{true}, dlc_edited_{};
   bool submit_settings_{};
   std::string draft_language_;
+  int draft_render_percent_ = SceneQuality::kMaxPercent;
   bool draft_dlc_{};
   std::optional<AssetReload> reload_request_;
   bool applying_assets_{}, cancel_reload_{};
@@ -131,6 +134,8 @@ class Library {
   bool sort_pending_{}, descending_{}, reveal_ = true, show_metrics_{},
                                        show_about_{}, fit_window_ = true;
   ImVec2 display_{};
+  bool tracking_table_{}, dragging_table_{};
+  float table_velocity_{};
   Wardrobe outfits_;
   std::unordered_map<int, std::string> choices_;
   // 单曲记录保留旧版逐曲键，全曲 A–C 按可编辑演出位置复用，不复制到每首歌。
@@ -227,10 +232,11 @@ class Library {
   void SettingsKey(SDL_Keycode key);
   /// 当帧合并手柄、键盘与滑块改动，将声音和画质同步给运行时。
   void SettingsUi(Renderer& renderer);
+  bool ApplyRenderPercent(Renderer* renderer);
   /// 仅在所有弹窗和 ROM 页面均未占用输入时派发曲库快捷键。
   void ImguiKey(SDL_Keycode key);
   /// 绘制备用曲库及其弹窗。ROM 菜单资源失败时可在同一帧转入。
-  void DrawImGui(Renderer& renderer);
+  void DrawImGui(Renderer* renderer);
   /// ImGui 菜单栏与快捷键共用播放、歌单、换装和退出路径。
   void Menu(const char* renderer);
   /// 曲库工具栏的角色索引与编辑器中的代号顺序一致。
@@ -239,6 +245,8 @@ class Library {
   void VisibleCovers(int rows);
   /// 绘制分页封面卡片，并把选中项限制在当前视图中。
   void Grid(float width, float height);
+  /// 只在表格内容区起步的触摸会滚动，拖动放手时不选曲。
+  void ScrollTable(float scale);
   /// 仅访问可见行，保持方向键滚动和表头排序一致。
   void Table(float width, float height);
   /// 显示当前曲目可用的难度、替代音轨、成绩与播放入口。
@@ -282,6 +290,8 @@ class Library {
   int CustomVp() const { return custom_vp_; }
 
   bool AutoSave() const { return system_.auto_save && !preview_options_; }
+
+  int RenderPercent() const { return system_.quality.percent; }
 
   bool PreviewingOptions() const { return preview_options_; }
 

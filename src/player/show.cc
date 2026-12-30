@@ -139,12 +139,18 @@ double Show::LoadMedia(const Rom& rom, ShowLoad* progress, Purpose purpose) {
   if (progress)
     progress->Checkpoint(ShowLoad::kSound);
   try {
-    const bool silent =
-        opts.muted || opts.check || purpose == Purpose::kAlternateBranch;
+    const bool silent = (opts.muted && !opts.trace_sync) || opts.check ||
+                        purpose == Purpose::kAlternateBranch;
     audio = std::make_unique<Audio>(
         s.audio_path, silent, progress ? &progress->cancelled : nullptr,
         game ? timeline.end_time : timeline.PlaybackEnd(),
         game && !request.rhythm_display.sing_on_miss);
+    if (opts.trace_sync) {
+      // 在设备暂停时设置演出音量。--mute 也保留真实出队节奏。
+      audio->SetVolume(opts.trace_volume);
+      if (!audio->Audible())
+        throw std::runtime_error("Sync trace requires an audio output device");
+    }
   } catch (...) {
     if (progress && progress->cancelled)
       throw LoadCancelled{};

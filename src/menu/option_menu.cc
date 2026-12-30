@@ -153,7 +153,10 @@ void OptionMenu::Adjust(int step) {
         quality = kPresets[preset];
         draft_.aa = kPresetAa[preset];
       } else if (row_ == 1)
-        quality.percent = 50 + Cycle(quality.percent - 50, step, 51);
+        quality.percent =
+            SceneQuality::kMinPercent +
+            Cycle(quality.percent - SceneQuality::kMinPercent, step,
+                  SceneQuality::kMaxPercent - SceneQuality::kMinPercent + 1);
       else if (row_ == 2)
         draft_.aa = draft_.aa == 2 ? (step > 0 ? 0 : 1) : 1 - draft_.aa;
       else if (row_ == 3)

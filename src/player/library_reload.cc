@@ -95,11 +95,12 @@ LibraryHost::Result LibraryHost::Update() {
       if (!request_)
         return Result::kIdle;
       if (!current_->menu.AssetReloadCancelled()) {
-        pending_ = std::async(std::launch::async,
-                              [source = current_->rom.source,
-                               assets = MountOptions(session_, *request_)] {
-                                return Rom::Open(source, assets);
-                              });
+        pending_ = std::async(
+            std::launch::async,
+            [source = current_->rom.source, open = session_.open_assets,
+             assets = MountOptions(session_, *request_)] {
+              return open ? open(assets) : Rom::Open(source, assets);
+            });
         return Result::kPending;
       }
     }

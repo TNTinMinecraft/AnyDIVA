@@ -1,7 +1,12 @@
 #include "resources/asset_io.h"
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -26,6 +31,9 @@ std::mutex registry_lock;
 std::map<Path, std::weak_ptr<Mount>> mounts;
 std::atomic<unsigned long long> serial{};
 constexpr auto kTag = ".anydiva-mount-";
+constexpr std::string_view kPackages[] = {
+    "diva_dlc00_region.cpk", "diva_dlc00.cpk", "diva_main_region.cpk",
+    "diva_main.cpk"};
 
 // 游戏的目录键按字节处理 ASCII 大小写，保留其他 UTF-8 字节。
 std::string Name(const Path& path) {
@@ -145,13 +153,44 @@ Address Resolve(const Path& path) {
 }
 }  // namespace
 
+#ifndef _WIN32
+void CpkFiles::Add(const std::string& name, int borrowed_fd) {
+  const auto key = Fold(name);
+  if (std::ranges::find(kPackages, key) == std::end(kPackages))
+    throw std::invalid_argument("Unknown CPK name");
+  if (files_.contains(key))
+    throw std::invalid_argument("Duplicate CPK: " + key);
+  File file;
+  if (borrowed_fd >= 0) {
+    try {
+      file.archive = std::make_shared<CpkReader>(key, borrowed_fd);
+    } catch (const std::runtime_error& error) {
+      throw std::runtime_error(key + ": " + error.what());
+    }
+    // 部分文档来源不提供修改日期。此时给共享该文件的所有视图使用同一时间戳。
+    struct stat info {};
+    using Clock = fs::file_time_type::clock;
+    file.modified = ::fstat(borrowed_fd, &info) == 0 && info.st_mtime > 0
+                        ? Clock::from_sys(std::chrono::sys_seconds(
+                              std::chrono::seconds(info.st_mtime)))
+                        : Clock::now();
+  } else if (borrowed_fd != -1 || !key.starts_with("diva_dlc")) {
+    throw std::invalid_argument("Invalid descriptor: " + key);
+  }
+  files_.emplace(key, std::move(file));
+}
+#endif
+
 struct AssetMount::Impl {
   Path root;
   ModPlan mods;
   AssetOptions options;
   std::mutex overlay_mutex;
   std::map<std::string, std::weak_ptr<AssetMount>> overlays;
-  std::vector<std::unique_ptr<CpkReader>> packages;
+  std::vector<std::shared_ptr<CpkReader>> packages;
+#ifndef _WIN32
+  std::shared_ptr<const CpkFiles> documents;
+#endif
   std::unordered_map<std::string, Entry> files;
   std::map<std::string, std::set<std::string>, std::less<>> folders;
   size_t overrides = 0;
@@ -197,24 +236,54 @@ struct AssetMount::Impl {
       throw fs::filesystem_error("Cannot index ROM directory", dir, ec);
   }
 
+  // 同一包可由多个语言视图共享读取器和只读页。空指针只允许用于关闭的 DLC。
+  bool HasPackage(const Path& game, std::string_view name) const {
+#ifndef _WIN32
+    if (documents)
+      return documents->files_.contains(name);
+#endif
+    return AssetIsFile(game / name);
+  }
+
+  std::shared_ptr<CpkReader> OpenPackage(const Path& game,
+                                         std::string_view name) const {
+#ifndef _WIN32
+    if (documents) {
+      auto pack = documents->files_.find(name)->second.archive;
+      if (!pack)
+        throw std::runtime_error("Unopened DLC: " + std::string(name));
+      return pack;
+    }
+#endif
+    return std::make_shared<CpkReader>(game / name);
+  }
+
+  fs::file_time_type Modified(const Entry& entry, std::error_code& ec) const {
+#ifndef _WIN32
+    if (documents) {
+      ec.clear();
+      return documents->files_.at(Name(entry.archive->Path())).modified;
+    }
+#endif
+    return fs::last_write_time(entry.physical(), ec);
+  }
+
   // 原版先选语言根，同一物理名再按包优先级。普通音效不回退到 PS4。
-  void Packages(const Path& game, const AssetOptions& options) {
+  void Packages(const Path& game) {
     std::unordered_map<std::string, Entry> physical;
-    for (const char* file : {"diva_dlc00_region.cpk", "diva_dlc00.cpk",
-                             "diva_main_region.cpk", "diva_main.cpk"}) {
-      if (!AssetIsFile(game / file)) {
-        if (std::string_view(file) == "diva_main.cpk")
+    for (const auto file : kPackages) {
+      if (!HasPackage(game, file)) {
+        if (file == "diva_main.cpk")
           throw std::runtime_error("Missing diva_main.cpk");
         continue;
       }
-      const bool dlc = std::string_view(file).starts_with("diva_dlc");
+      const bool dlc = file.starts_with("diva_dlc");
       if (dlc) {
         ++installed_dlc_count;
         if (!options.dlc)
           continue;
       }
-      auto& pack =
-          packages.emplace_back(std::make_unique<CpkReader>(game / file));
+      auto& pack = packages.emplace_back(OpenPackage(game, file));
       if (dlc)
         ++dlc_count;
       for (const auto& name : pack->Names())
@@ -238,6 +307,16 @@ struct AssetMount::Impl {
 };
 
 namespace {
+std::shared_ptr<AssetMount> RegisterMount(const std::shared_ptr<Mount>& impl,
+                                          const Path& game) {
+  const auto id = game / (std::string(kTag) + std::to_string(++serial));
+  impl->root = id / "rom";
+  auto mount = std::make_shared<AssetMount>(impl);
+  std::lock_guard lock(registry_lock);
+  mounts.emplace(id, impl);
+  return mount;
+}
+
 // 返回的指针只借用当前 Address 保持的不可变挂载。
 const Entry* Find(const Address& addr) {
   if (!addr.mount)
@@ -339,7 +418,13 @@ std::shared_ptr<AssetMount> AssetMount::LanguageOverlay(
   auto& slot = impl_->overlays[options.language];
   if (auto active = slot.lock())
     return active;
-  auto overlay = MountAssets(impl_->root.parent_path().parent_path(), options);
+  std::shared_ptr<AssetMount> overlay;
+#ifndef _WIN32
+  if (impl_->documents)
+    overlay = MountAssets(impl_->documents, options);
+  else
+#endif
+    overlay = MountAssets(impl_->root.parent_path().parent_path(), options);
   slot = overlay;
   return overlay;
 }
@@ -366,8 +451,6 @@ std::shared_ptr<AssetMount> MountAssets(const Path& path,
   if (!Plain(game) || !fs::is_directory(game))
     throw std::runtime_error("Invalid asset root: " + Name(game));
   auto impl = std::make_shared<Mount>();
-  const auto id = game / (std::string(kTag) + std::to_string(++serial));
-  impl->root = id / "rom";
   impl->options = options;
   if (options.mods) {
     impl->mods =
@@ -386,7 +469,7 @@ std::shared_ptr<AssetMount> MountAssets(const Path& path,
     }
   }
   if (AssetIsFile(game / "diva_main.cpk"))
-    impl->Packages(game, options);
+    impl->Packages(game);
   else {
     const auto loose = AssetIsFile(game / "pv_db.txt") ? game : game / "rom";
     // 高优先模组已入表，补上本地化图集再补基础文件，避免通用日文图覆盖简中图。
@@ -395,11 +478,23 @@ std::shared_ptr<AssetMount> MountAssets(const Path& path,
     impl->Directory(loose, "rom");
     impl->Directory(game / "shader", "shader");
   }
-  auto mount = std::make_shared<AssetMount>(impl);
-  std::lock_guard lock(registry_lock);
-  mounts.emplace(id, impl);
-  return mount;
+  return RegisterMount(impl, game);
 }
+
+#ifndef _WIN32
+std::shared_ptr<AssetMount> MountAssets(std::shared_ptr<const CpkFiles> files,
+                                        const AssetOptions& options) {
+  if (!files)
+    throw std::invalid_argument("Missing CPK source");
+  auto impl = std::make_shared<Mount>();
+  impl->documents = std::move(files);
+  impl->options = options;
+  impl->options.mods = false;
+  impl->options.mods_dir.clear();
+  impl->Packages({});
+  return RegisterMount(impl, "/");
+}
+#endif
 
 bool IsMountedAsset(const Path& path) {
   return bool(Resolve(path).mount);
@@ -475,7 +570,7 @@ fs::file_time_type AssetTime(const Path& path, std::error_code& ec) {
   if (!addr.virtual_path)
     return fs::last_write_time(path, ec);
   if (const auto* e = Find(addr))
-    return fs::last_write_time(e->physical(), ec);
+    return addr.mount->Modified(*e, ec);
   ec = std::make_error_code(std::errc::no_such_file_or_directory);
   return fs::file_time_type::min();
 }

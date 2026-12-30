@@ -8,6 +8,7 @@
 
 namespace anydiva {
 
+struct Launch;
 struct Options;
 struct Rom;
 
@@ -36,6 +37,16 @@ StartupReport InspectStartup(const std::filesystem::path& home,
 /// 在主线程打开系统目录选择器。取消时返回空值，不支持时提示使用显式路径。
 std::optional<std::filesystem::path> ChooseRomDirectory(
     const std::filesystem::path& initial = {});
+
+/// 默认只处理显式选择。提供 retry 时，允许首次选择和挂载失败后重选。
+struct StartupDialogs {
+  decltype(&ChooseRomDirectory) choose = ChooseRomDirectory;
+  bool (*retry)(const char* reason) = nullptr;
+};
+
+/// 取消时返回 false，原偏好保持不变。未启用恢复对话框时直接报告挂载错误。
+bool MountStartupLibrary(Launch& request, Rom& library,
+                         StartupDialogs dialogs = {});
 /// 检查并规范化配置中的目录。仅当允许交互时才提示重新选择，失败不改原配置。
 bool RecoverRom(Options& options, const std::filesystem::path& home,
                 bool allow_dialog);

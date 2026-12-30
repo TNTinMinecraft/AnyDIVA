@@ -1,76 +1,14 @@
 #include "menu/library_catalog.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <utility>
 
 #include "menu/kana.h"
 #include "menu/library.h"
 #include "menu/selector_groups.h"
-#include "resources/asset_io.h"
 
 namespace anydiva {
-namespace catalog {
-std::string Pv(int id) {
-  char b[32];
-  std::snprintf(b, sizeof(b), "PV%03d", id);
-  return b;
-}
-
-// 7344 与 10220 均显示 250 首。这是与两批录帧一致的列表推断，不作为 ROM 挂载条件。
-// 不能按音频或日文读音去重，共用音源的不同编舞也可能拥有独立的正式谱面。
-bool StandardSelection(const Song& song) {
-  if (song.tutorial)
-    return false;
-  // 追加表也可能把正式谱面标成 version=0。只有本体表使用旧版隐藏规则。
-  // 没有音轨和谱面的残缺定义仍可在 ImGui 资源页检查。
-  if (song.mod_definition)
-    return !song.audio_path.empty() &&
-           (song.Choose() || song.HasMovie() || song.AnimationOnly());
-  bool has_chart = false;
-  for (const auto& chart : song.charts) {
-    if (!chart.exists)
-      continue;
-    has_chart = true;
-    if (chart.version != 0)
-      return true;
-  }
-  return !has_chart;
-}
-
-const Chart* FindChart(const Song* song, int level) {
-  if (!song || level < 0 || level >= kLevelCount)
-    return nullptr;
-  for (const auto& entry : song->charts)
-    if (entry.exists && entry.label == kLevels[level])
-      return &entry;
-  return nullptr;
-}
-
-std::string Performers(const Song& song) {
-  std::string names;
-  for (auto& [slot, name] : song.cast) {
-    if (!names.empty())
-      names += "  /  ";
-    names += name;
-  }
-  return names;
-}
-
-bool AvailableFile(const std::filesystem::path& path) {
-  return AssetAvailable(path);
-}
-}  // namespace catalog
-
 namespace {
-// 只折叠 ASCII 大小写，保留 UTF-8 中的曲名和作者原字节。
-std::string Upper(std::string s) {
-  for (char& c : s)
-    if (c >= 'a' && c <= 'z')
-      c -= 32;
-  return s;
-}
-
 // 角色页按演出第一槽分组。先用固定的六个标签顺序，未列明角色与教学内容保留在末组。
 int LeadPerformer(const Song& song) {
   constexpr std::string_view kOrder[]{"MIK", "RIN", "LEN", "LUK", "KAI", "MEI"};
@@ -149,7 +87,7 @@ void Library::Refresh(int fallback) {
     if (!chart_groups_.test(chart_group_))
       chart_group_ = 0;
   }
-  const auto text = Upper(search_);
+  const std::string_view cast = filter_ ? kCastFilters[filter_] : "";
   auto include = [&](const Song& s) {
     if (!visible(s))
       return;
@@ -165,18 +103,8 @@ void Library::Refresh(int fallback) {
       return;
     if (category_ == catalog::kAnimation && (!s.MusicOnly() || s.HasMovie()))
       return;
-    if (filter_ || !text.empty()) {
-      auto names = catalog::Performers(s);
-      if (filter_ && names.find(kCastFilters[filter_]) == std::string::npos)
-        return;
-      if (!text.empty()) {
-        auto fields = catalog::Pv(s.id) + " " + s.title + " " + s.english +
-                      " " + s.reading + " " + s.artist + " " +
-                      s.search_aliases + " " + names;
-        if (Upper(std::move(fields)).find(text) == std::string::npos)
-          return;
-      }
-    }
+    if (!catalog::Matches(s, search_, cast))
+      return;
     view_.push_back(&s);
   };
   if (category_ == catalog::kPlaylist) {
@@ -201,19 +129,13 @@ void Library::Refresh(int fallback) {
           if (by_character || by_reading)
             return kana::Less(a->reading.empty() ? a->title : a->reading,
                               b->reading.empty() ? b->title : b->reading);
-          if (sort_ == 0)
-            return a->id < b->id;
-          if (sort_ == 1)
-            return a->title < b->title;
-          if (sort_ == 2)
-            return a->artist < b->artist;
           if (chart_sort) {
             const int x = groups.at(a), y = groups.at(b);
             return x &&
                    (!y ||
                     x < y);  // 无该难度的曲目排在末尾，保留进入 MV 的入口。
           }
-          return a->bpm < b->bpm;
+          return catalog::Less(*a, *b, sort_);
         });
   auto it = std::find(view_.begin(), view_.end(), song_);
   first_ = 0;

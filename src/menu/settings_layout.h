@@ -11,6 +11,7 @@ enum Setting {
   kStyle,
   kAa,
   kScale,
+  kRenderPercent,
   kSamples,
   kFullscreen,
   kLanguage,

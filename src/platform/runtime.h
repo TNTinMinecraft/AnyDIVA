@@ -23,6 +23,8 @@ class WaitTimer {
  private:
 #ifdef _WIN32
   void* handle_ = nullptr;
+#elif defined(__APPLE__)
+  int queue_ = -1;
 #endif
 };
 

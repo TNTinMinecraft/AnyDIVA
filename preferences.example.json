@@ -4,6 +4,7 @@
   "modsEnabled": true,
   "dlcEnabled": true,
   "autoSave": true,
+  "renderPercent": 100,
   "menuLanguage": "ja",
   "menu": "rom",
   "style": "mm"

@@ -33,6 +33,7 @@ class RomMenu::State {
 
  private:
   friend class RomMenu;
+  friend struct player::MenuProbe;
   using AnimationBook = rom_menu_internal::AnimationBook;
   using LayoutAnchor = rom_menu_internal::LayoutAnchor;
   using MenuOverlay = rom_menu_internal::MenuOverlay;

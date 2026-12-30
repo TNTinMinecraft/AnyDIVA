@@ -7,9 +7,12 @@
 #include <iostream>
 #include <sstream>
 
+#include <SDL.h>
+
 #include "app/input.h"
 #include "gameplay/hud.h"
 #include "gameplay/rhythm.h"
+#include "media/audio_clock.h"
 #include "player/show.h"
 #include "scene/stages.h"
 
@@ -35,6 +38,8 @@ FrameCapture::FrameCapture(const Options& options)
     : opts_(options), samples_(opts_.samples), warmup_(opts_.check) {
   if (opts_.trace_frames)
     live_.reserve(opts_.trace_frames);
+  if (opts_.trace_sync)
+    live_.reserve(18000);
   if (opts_.frames > 0) {
     intervals_.reserve(opts_.frames);
     samples_.reserve(samples_.size() + std::size_t(opts_.frames));
@@ -117,8 +122,28 @@ void FrameCapture::ReplayRhythm(Show& show, double time, double last_step) {
 
 double FrameCapture::Time(Show& show, bool starting) {
   if (!opts_.check) {
-    if (opts_.trace_frames)
+#ifdef ANYDIVA_METAL_PRESENT
+    if (starting && bgfx::getRendererType() == bgfx::RendererType::Metal) {
+      using Mode = platform::MetalPresentTrace::Mode;
+      present_.emplace(opts_.trace_sync ? Mode::kRecord : Mode::kPacing);
+    }
+#endif
+    if (opts_.Tracing())
       sampled_at_ = std::chrono::steady_clock::now();
+    if (opts_.trace_sync) {
+      device_at_sample_ = show.audio->OutputPosition();
+      if (live_.empty()) {
+        const auto* driver = SDL_GetCurrentAudioDriver();
+        std::cout << "Sync driver=" << (driver ? driver : "unknown")
+                  << " rate=" << show.audio->SampleRate()
+                  << " block=" << kAudioBlockFrames
+                  << " volume=" << opts_.trace_volume
+                  << " duration=" << show.Duration() << std::endl;
+      } else if (sampled_at_ - started_ >
+                 std::chrono::duration<double>(show.Duration() + 15.)) {
+        throw std::runtime_error("Sync trace timed out before the MV ended");
+      }
+    }
     double seconds = show.audio->Time();
     // 交接时上次显示的姿态已就绪。若还不足一拍，先呈现这一姿态。
     // 保留完整音频差到下一拍，不覆盖跳转、重新定位或真正的长帧。
@@ -158,7 +183,8 @@ double FrameCapture::Time(Show& show, bool starting) {
 
 // 实播记录沿用主画面路径。分别记录采样和结束提交时刻，媒体时间与倍率取
 // 同一帧已接受的值，重复帧以零增量标记，不能当成新的模拟步。
-bool FrameCapture::TracePlayback(const Show& show) {
+bool FrameCapture::TracePlayback(const Show& show, double draw,
+                                 double submit_device, std::uint32_t frame_id) {
   if (show.audio->Paused() || show.finished || show.leave)
     throw std::runtime_error("Live trace interrupted before requested count");
   if (live_.empty())
@@ -172,26 +198,84 @@ bool FrameCapture::TracePlayback(const Show& show) {
     throw std::runtime_error("Missing live actor clock");
   live_.push_back({elapsed, submitted, accepted,
                    show.actor_clock.Ratio(accepted), show.pose_ratio,
-                   show.pose_steps});
-  if (live_.size() < static_cast<std::size_t>(opts_.trace_frames))
+                   show.pose_steps, device_at_sample_, submit_device, draw,
+                   frame_id});
+  if (opts_.trace_sync ||
+      live_.size() < static_cast<std::size_t>(opts_.trace_frames))
     return false;
+  WriteTrace(show);
+  return true;
+}
+
+void FrameCapture::FinishSync(const Show& show) {
+  if (!show.finished || live_.empty() ||
+      show.audio->Time() < show.Duration() - .00001)
+    throw std::runtime_error("Incomplete MV clock trace");
+  const double end = show.audio->OutputPosition();
+  std::cout << "Sync complete, frames=" << live_.size()
+            << " final device=" << end << std::endl;
+  WriteTrace(show);
+}
+
+void FrameCapture::WriteTrace(const Show& show) {
+#ifdef ANYDIVA_METAL_PRESENT
+  platform::MetalPresentRecords presented;
+  if (opts_.trace_sync && present_) {
+    bgfx::frame(BGFX_FRAME_FLUSH);
+    presented = present_->Finish(std::chrono::milliseconds(1000));
+  }
+#endif
   std::ofstream out(opts_.output / "playback.csv");
-  out << "frame,wall_s,submit_s,music_s,dsc_s,M,pose_ratio,pose_steps\n"
-      << std::setprecision(15);
+  out << "frame,wall_s,submit_s,music_s,dsc_s,M,pose_ratio,pose_steps";
+  if (opts_.trace_sync)
+    out << ",device_s,submit_device_s,duration_s,rate_hz,buffer_frames,draw_s,completed";
+#ifdef ANYDIVA_METAL_PRESENT
+  if (opts_.trace_sync && present_)
+    out << ",present_status,present_s";
+#endif
+  out << '\n' << std::setprecision(15);
   for (std::size_t i = 0; i < live_.size(); ++i) {
     const auto& f = live_[i];
     out << i << ',' << f.elapsed << ',' << f.submitted << ',' << f.media << ','
         << f.media + show.timeline.music_start << ',' << f.ratio << ','
-        << f.pose_ratio << ',' << f.pose_steps << '\n';
+        << f.pose_ratio << ',' << f.pose_steps;
+    if (opts_.trace_sync)
+      out << ',' << f.device << ',' << f.submit_device << ',' << show.Duration()
+          << ',' << show.audio->SampleRate() << ',' << kAudioBlockFrames << ','
+          << f.draw << ',' << (show.finished && i + 1 == live_.size());
+#ifdef ANYDIVA_METAL_PRESENT
+    if (opts_.trace_sync && present_) {
+      const auto found = presented.find(f.frame_id);
+      if (found == presented.end()) {
+        out << ",missing,";
+      } else {
+        const auto& sample = found->second;
+        out << ',' << sample.status << ',';
+        if (std::string_view(sample.status) == "presented")
+          out << std::chrono::duration<double>(sample.steady - started_)
+                     .count();
+      }
+    }
+#endif
+    out << '\n';
   }
   if (!out.flush())
     throw std::runtime_error("Cannot write playback.csv");
-  return true;
 }
 
 bool FrameCapture::Submit(Renderer& renderer, Show* show, int menu_pv,
                           double time) {
   using Clock = std::chrono::steady_clock;
+  if (opts_.fullscreen && opts_.Tracing() && show) {
+    const auto& io = ImGui::GetIO();
+    if (!renderer.IsFullscreen())
+      throw std::runtime_error("Trace left desktop fullscreen");
+    if (live_.empty())
+      std::cout << "Fullscreen window=" << io.DisplaySize.x << 'x'
+                << io.DisplaySize.y << " pixels="
+                << io.DisplaySize.x * io.DisplayFramebufferScale.x << 'x'
+                << io.DisplaySize.y * io.DisplayFramebufferScale.y << std::endl;
+  }
   // 独立样本各预热一次，连续回放只预热首帧。截图回读不额外推进演出时钟。
   if (warmup_) {
     renderer.end();
@@ -214,6 +298,8 @@ bool FrameCapture::Submit(Renderer& renderer, Show* show, int menu_pv,
   requested_ = false;
   const auto submission = renderer.end(file);
   const auto end = Clock::now();
+  const double device =
+      opts_.trace_sync && show ? show->audio->OutputPosition() : 0.;
   const auto elapsed =
       timer_ == Clock::time_point{}
           ? 0.
@@ -236,8 +322,8 @@ bool FrameCapture::Submit(Renderer& renderer, Show* show, int menu_pv,
     }
   }
   timer_ = file.empty() ? end : Clock::now();
-  if (opts_.trace_frames && show)
-    return TracePlayback(*show);
+  if (opts_.Tracing() && show)
+    return TracePlayback(*show, time, device, submission.frame_id);
   warmup_ = opts_.check && !opts_.frames;
   if (!opts_.check || ++index_ < samples_.size())
     return false;

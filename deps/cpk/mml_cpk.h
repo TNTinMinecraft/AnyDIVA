@@ -15,6 +15,10 @@ namespace mml {
 class CpkSource {
  public:
   explicit CpkSource(const std::filesystem::path& path);
+#ifndef _WIN32
+  /// 复制宿主借出的完整文件描述符。按绝对偏移读取，不改变宿主的文件位置。
+  explicit CpkSource(int borrowed_fd);
+#endif
   ~CpkSource();
   CpkSource(const CpkSource&) = delete;
   CpkSource& operator=(const CpkSource&) = delete;
@@ -30,9 +34,14 @@ class CpkSource {
                    std::uint64_t relative, std::span<char> page);
 
  private:
+  void Initialize();
   void ReadAt(std::uint64_t offset, void* bytes, std::size_t count);
 
   std::ifstream input_;
+#ifndef _WIN32
+  struct Descriptor;
+  std::unique_ptr<Descriptor> descriptor_;
+#endif
   std::uint64_t length_{};
   struct Cipher;
   std::unique_ptr<Cipher> cipher_;

@@ -10,6 +10,7 @@
 
 #include "menu/library.h"
 #include "menu/rom_menu_state.h"
+#include "menu/settings_layout.h"
 #include "pipeline/pipeline.h"
 #include "pipeline/render.h"
 
@@ -171,10 +172,13 @@ void RomMenu::State::OpenExtendedOptions() {
     library_.draft_language_ = library_.menu_language_;
     library_.draft_dlc_ = library_.opts_.assets.dlc;
   }
-  const auto& quality = renderer_ ? renderer_->Graphics().Settings()
-                                  : extended_quality_;
+  const auto& pipeline = renderer_ ? renderer_->Graphics().Settings()
+                                   : extended_quality_;
+  // 分辨率确认后再改动渲染目标。取消、切页或进入后台时不提交草稿。
+  library_.draft_render_percent_ =
+      renderer_ ? pipeline.quality.percent : library_.system_.quality.percent;
   extended_snapshot_ = ExtendedSnapshot{
-      quality,
+      pipeline,
       renderer_ ? renderer_->CurrentMsaa() : extended_msaa_,
       library_.toon_,
       library_.play_mode_,
@@ -196,12 +200,29 @@ void RomMenu::State::OpenExtendedOptions() {
 }
 
 namespace {
-constexpr const char* kExtendedLabels[] = {
-    "渲染风格",       "抗锯齿",       "超采样",       "多重采样",
-    "菜单与曲库语言", "加载 DLC",      "演出模式",     "演出分支",
-    "显示歌词",       "打击音效",     "普通全曲校准", "菜单音乐",
-    "自动试听",       "菜单音量",     "音效音量",     "打击音量",
-    "演出音量"};
+// 复用跨平台设置的项目编号。原版扩展页不含窗口开关，音量区顺序也不同。
+using enum menu_settings::Setting;
+
+struct ExtendedRow {
+  menu_settings::Setting setting;
+  const char* label;
+};
+
+constexpr ExtendedRow kExtendedRows[] = {
+    {kStyle, "渲染风格"},    {kAa, "抗锯齿"},
+    {kScale, "超采样"},      {kRenderPercent, "渲染分辨率"},
+    {kSamples, "多重采样"},  {kLanguage, "菜单与曲库语言"},
+    {kDlc, "加载 DLC"},      {kPlayMode, "演出模式"},
+    {kBranch, "演出分支"},   {kLyrics, "显示歌词"},
+    {kHitSound, "打击音效"}, {kOffset, "普通全曲校准"},
+    {kTheme, "菜单音乐"},    {kPreview, "自动试听"},
+    {kBgm, "菜单音量"},      {kSe, "音效音量"},
+    {kHit, "打击音量"},      {kStage, "演出音量"}};
+static_assert(kExtendedRows[kLanguage - 1].setting == kLanguage);
+constexpr float kExtendedTop = 176.f;
+constexpr float kExtendedStep = 42.f;
+constexpr float kSaveLeft = 1450.f, kBackLeft = 1680.f;
+constexpr float kFooterY = 1046.f;
 
 std::string LanguageLabel(std::string_view code) {
   if (code == "base")
@@ -215,53 +236,59 @@ std::string LanguageLabel(std::string_view code) {
 
 std::string RomMenu::State::ExtendedValue(int row) const {
   const auto& library = library_;
-  const auto& quality = renderer_ ? renderer_->Graphics().Settings()
-                                  : extended_quality_;
-  switch (row) {
-    case 0:
+  const auto& quality =
+      renderer_ ? renderer_->Graphics().Settings() : extended_quality_;
+  switch (kExtendedRows[row].setting) {
+    case kStyle:
       return library.toon_ ? "MEGA39's" : "Future Tone";
-    case 1:
+    case kAa:
       return quality.aa == 0 ? "MLAA" : quality.aa == 1 ? "FXAA" : "关闭";
-    case 2:
-      return std::to_string(1 + quality.scale * .5f) + "x";
-    case 3:
+    case kScale:
+      return quality.scale == 0 ? "1x" : quality.scale == 1 ? "1.5x" : "2x";
+    case kRenderPercent:
+      if (library.draft_render_percent_ == SceneQuality::kMaxPercent &&
+          !quality.scale)
+        return "100% (1:1)";
+      return std::to_string(library.draft_render_percent_) + "%";
+    case kSamples:
       return std::to_string(renderer_ ? renderer_->CurrentMsaa()
                                       : extended_msaa_) +
              "x";
-    case 4:
+    case kLanguage:
       return LanguageLabel(library.draft_language_);
-    case 5:
+    case kDlc:
       return library.draft_dlc_ ? "开启" : "关闭";
-    case 6:
+    case kPlayMode:
       return library.play_mode_ == 0 ? "音乐游戏"
              : library.play_mode_ == 1 ? "MV 鉴赏"
                                        : "练习";
-    case 7:
+    case kBranch:
       return library.auto_branch_
                  ? "自动"
                  : library.branch_ == 2 ? "成功" : "普通";
-    case 8:
+    case kLyrics:
       return library.rhythm_display_.lyrics ? "开启" : "关闭";
-    case 9:
+    case kHitSound:
       return library.rhythm_display_.hit_sounds ? "开启" : "关闭";
-    case 10:
+    case kOffset:
       return (library.ArcadeController() ? "街机 " : "普通 ") +
              std::to_string(library.PlaybackOffset()) + " ms";
-    case 11:
+    case kTheme:
       return Library::kBgmThemes[library.selector_theme_ + 1];
-    case 12:
+    case kPreview:
       return library.auto_preview_ ? "开启" : "关闭";
-    case 13:
+    case kBgm:
       return std::to_string(int(std::lround(library.bgm_volume_ * 100))) +
              "%";
-    case 14:
+    case kSe:
       return std::to_string(int(std::lround(library.se_volume_ * 100))) + "%";
-    case 15:
+    case kHit:
       return std::to_string(int(std::lround(library.button_volume_ * 100))) + "%";
-    case 16:
+    case kStage:
       return std::to_string(int(std::lround(library.stage_volume_ * 100))) + "%";
+    default:
+      return {};
   }
-  return {};
 }
 
 void RomMenu::State::ExtendedKey(SDL_Keycode key) {
@@ -303,27 +330,35 @@ void RomMenu::State::ExtendedKey(SDL_Keycode key) {
       GoToPage(origin);
     return;
   }
+  if (!extended_snapshot_)
+    return;
   if (key == SDLK_UP || key == SDLK_DOWN) {
-    const int count = int(std::size(kExtendedLabels));
+    const int count = int(std::size(kExtendedRows));
     extended_row_ = (extended_row_ + (key == SDLK_UP ? count - 1 : 1)) % count;
     library_.MenuOperation("se_ft_sys_select_01");
     return;
   }
   const int direction = key == SDLK_LEFT ? -1 : key == SDLK_RIGHT ? 1 : 0;
   if (direction) {
-    auto& quality = renderer_ ? renderer_->Graphics().Settings()
-                              : extended_quality_;
-    switch (extended_row_) {
-      case 0:
+    auto& quality =
+        renderer_ ? renderer_->Graphics().Settings() : extended_quality_;
+    const auto setting = kExtendedRows[extended_row_].setting;
+    switch (setting) {
+      case kStyle:
         library_.toon_ = !library_.toon_;
         break;
-      case 1:
+      case kAa:
         quality.aa = (quality.aa + direction + 3) % 3;
         break;
-      case 2:
+      case kScale:
         quality.scale = (quality.scale + direction + 3) % 3;
         break;
-      case 3:
+      case kRenderPercent:
+        library_.draft_render_percent_ =
+            std::clamp(library_.draft_render_percent_ + direction,
+                       SceneQuality::kMinPercent, SceneQuality::kMaxPercent);
+        break;
+      case kSamples:
         if (renderer_) {
           // Renderer exposes the same forward cycle as the F6 shortcut. Two
           // forward steps are the inverse of one step in the 0/2/4 sequence.
@@ -335,7 +370,7 @@ void RomMenu::State::ExtendedKey(SDL_Keycode key) {
         else
           extended_msaa_ = extended_msaa_ == 0 ? 4 : extended_msaa_ - 2;
         break;
-      case 4: {
+      case kLanguage: {
         int selected = 0;
         for (int i = 0; i < int(kMenuLanguages.size()); ++i)
           if (kMenuLanguages[i].code == library_.draft_language_)
@@ -345,13 +380,13 @@ void RomMenu::State::ExtendedKey(SDL_Keycode key) {
         library_.draft_language_ = std::string(kMenuLanguages[selected].code);
         break;
       }
-      case 5:
+      case kDlc:
         library_.draft_dlc_ = !library_.draft_dlc_;
         break;
-      case 6:
+      case kPlayMode:
         library_.play_mode_ = (library_.play_mode_ + direction + 3) % 3;
         break;
-      case 7:
+      case kBranch:
         {
           int branch = library_.auto_branch_ ? 2 : library_.branch_ - 1;
           branch = (branch + direction + 3) % 3;
@@ -360,43 +395,46 @@ void RomMenu::State::ExtendedKey(SDL_Keycode key) {
             library_.branch_ = branch + 1;
         }
         break;
-      case 8:
+      case kLyrics:
         library_.rhythm_display_.lyrics = !library_.rhythm_display_.lyrics;
         break;
-      case 9:
+      case kHitSound:
         library_.rhythm_display_.hit_sounds =
             !library_.rhythm_display_.hit_sounds;
         break;
-      case 10:
+      case kOffset:
         library_.offset = ClampTimingMs(library_.offset + direction * 5);
         break;
-      case 11:
+      case kTheme:
         library_.selector_theme_ =
             (library_.selector_theme_ + 1 + direction + 4) % 4 - 1;
         library_.SetTheme(library_.selector_theme_);
         break;
-      case 12:
+      case kPreview:
         library_.auto_preview_ = !library_.auto_preview_;
         library_.SchedulePreview();
         break;
-      case 13:
+      case kBgm:
         library_.bgm_volume_ =
             std::clamp(library_.bgm_volume_ + direction * .05f, 0.f, 1.f);
         break;
-      case 14:
+      case kSe:
         library_.se_volume_ =
             std::clamp(library_.se_volume_ + direction * .05f, 0.f, 1.f);
         break;
-      case 15:
+      case kHit:
         library_.button_volume_ = std::clamp(
             library_.button_volume_ + direction * .05f, 0.f, 1.f);
         break;
-      case 16:
+      case kStage:
         library_.stage_volume_ =
             std::clamp(library_.stage_volume_ + direction * .05f, 0.f, 1.f);
         break;
+      default:
+        return;
     }
-    if (library_.menu_audio_ && extended_row_ >= 13 && extended_row_ <= 15)
+    if (library_.menu_audio_ &&
+        (setting == kBgm || setting == kSe || setting == kHit))
       library_.menu_audio_->SetVolumes(library_.bgm_volume_,
                                        library_.se_volume_,
                                        library_.button_volume_);
@@ -405,14 +443,19 @@ void RomMenu::State::ExtendedKey(SDL_Keycode key) {
   }
   if (key != SDLK_RETURN && key != SDLK_KP_ENTER && key != SDLK_SPACE)
     return;
+  // 原版图形页也能编辑分辨率。刷新其基线，防止下一次预览恢复到旧值。
+  refresh_options_ = true;
   const bool reload = library_.draft_language_ != library_.menu_language_ ||
                       library_.draft_dlc_ != library_.opts_.assets.dlc;
   extended_options_ = false;
   extended_snapshot_.reset();
   if (reload)
     library_.RequestAssetReload();
-  else if (library_.save_options_)
-    library_.save_options_();
+  else {
+    library_.ApplyRenderPercent(renderer_);
+    if (library_.save_options_)
+      library_.save_options_();
+  }
   library_.MenuOperation("se_ft_sys_enter_01");
 }
 
@@ -421,16 +464,13 @@ bool RomMenu::State::ExtendedPointer(float x, float y, float wheel, bool left) {
     ExtendedKey(wheel > 0 ? SDLK_UP : SDLK_DOWN);
   if (!left)
     return true;
-  if (x > 1680 && y > 980) {
-    ExtendedKey(SDLK_ESCAPE);
+  if (x >= kSaveLeft && y > 980) {
+    ExtendedKey(x >= kBackLeft ? SDLK_ESCAPE : SDLK_RETURN);
     return true;
   }
-  if (x > 1450 && y > 980) {
-    ExtendedKey(SDLK_RETURN);
+  const int row = int(std::round((y - kExtendedTop) / kExtendedStep));
+  if (row < 0 || row >= int(std::size(kExtendedRows)))
     return true;
-  }
-  const int row = std::clamp(int((y - 215) / 47), 0,
-                             int(std::size(kExtendedLabels)) - 1);
   extended_row_ = row;
   ExtendedKey(x < 960 ? SDLK_LEFT : SDLK_RIGHT);
   return true;
@@ -571,27 +611,27 @@ void RomMenu::State::DrawExtendedOptions(AnimationBook& book, MenuOverlay& ui,
   DrawBackground();
   const float frame = UseStaticLayout() ? 150.f : elapsed;
   if (book.Length("option_top_menu_in"))
-    book.Draw("option_top_menu_in", book.PanelFrame("option_top_menu_in", frame,
-                                                      -1));
+    book.Draw("option_top_menu_in",
+              book.PanelFrame("option_top_menu_in", frame, -1));
   book.Draw("footer_back", std::fmod(elapsed, 1500.f));
   book.Draw("footer_01", std::min(elapsed, 30.f));
-  ui.Label("扩展设置", 960, 120, 44, 900, IM_COL32_WHITE);
-  constexpr float kTop = 230.f;
-  constexpr float kStep = 45.f;
-  for (int i = 0; i < int(std::size(kExtendedLabels)); ++i) {
+  ui.Label("扩展设置", 960, 100, 44, 900, IM_COL32_WHITE);
+  for (int i = 0; i < int(std::size(kExtendedRows)); ++i) {
     const bool selected = i == extended_row_;
-    const auto color = selected ? IM_COL32(255, 255, 255, 255)
-                                : rom_menu_internal::kLabelInk;
-    const float y = kTop + kStep * i;
+    const auto color =
+        selected ? IM_COL32(255, 255, 255, 255) : rom_menu_internal::kLabelInk;
+    const float y = kExtendedTop + kExtendedStep * i;
     if (selected)
-      ui.draw_list->AddRectFilled(ui.Position(260, y - 25),
-                                  ui.Position(1660, y + 25),
+      ui.draw_list->AddRectFilled(ui.Position(260, y - kExtendedStep * .5f),
+                                  ui.Position(1660, y + kExtendedStep * .5f),
                                   IM_COL32(35, 74, 135, 160), 8);
-    ui.Label(kExtendedLabels[i], 350, y, selected ? 31 : 27, 540, color, .5f);
+    ui.Label(kExtendedRows[i].label, 350, y, selected ? 31 : 27, 540, color,
+             .5f);
     ui.Label(ExtendedValue(i), 1330, y, selected ? 31 : 27, 480, color, .5f);
   }
-  ui.Label("↑↓ 选择    ←→ 调整    Enter 保存    Esc 返回", 960, 1012, 28,
-           1250, IM_COL32_WHITE);
+  ui.Label("↑↓ 选择    ←→ 调整", 66, kFooterY, 28, 800, IM_COL32_WHITE, 0);
+  ui.Label("Enter 保存", (kSaveLeft + kBackLeft) / 2, kFooterY, 28, 210);
+  ui.Label("Esc 返回", (kBackLeft + 1920) / 2, kFooterY, 28, 210);
 }
 
 // 使用上一帧真正提交到屏幕的锚点判断命中；弹窗出现后屏蔽底层按钮和滚轮。

@@ -1,7 +1,15 @@
 # 播放器与独立探针共用完全相同的 SDL2、bgfx 配置和窗口适配代码。
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  # SDL 的 .m 使用 Objective-C，不能继承 AppKit 选择器 .mm 的 C++20 参数。
+  enable_language(OBJC OBJCXX)
+endif()
 include(cmake/NativeBackends.cmake)
 FetchContent_MakeAvailable(sdl)
 include(cmake/BgfxSources.cmake)
+if(ANDROID)
+  # SDL 只管理 Surface 和事件，图形上下文由 bgfx 创建和恢复。
+  set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+endif()
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)

@@ -31,6 +31,8 @@ void TestLive(const Rom&, const Options&, Renderer&, Library&, Scores&, Input&);
 /// launch 为真时依次进入练习、MV 和打歌，检查载入中断、结算和返回。
 void TestMenuFlow(const Rom&, const Options&, Renderer&, Library&, Scores&,
                   bool launch);
+/// 在可见桌面全屏与还原后的窗口按已提交的 AET 图块位置点击 ROM 菜单。
+void TestFullscreenMenu(Renderer&, Library&);
 }  // namespace player
 }  // namespace anydiva
 

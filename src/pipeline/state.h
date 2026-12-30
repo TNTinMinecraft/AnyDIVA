@@ -264,7 +264,8 @@ struct Pipeline::Impl {
   TextureId MaterialTexture(const Geometry& gpu, int image,
                             int capture = -1) const;
   // 为每个视图重新绑定同一实例的几何、UV、主纹理及透明度，避免依赖上次提交的状态。
-  void BindInstance(const BatchMaterial& material, const Instance& instance);
+  void BindInstance(const BatchMaterial& material, const Instance& instance,
+                    bool shadow_pass = false);
   // 绑定阴影、补光和漫反射探针。镜面与散射的预处理使用不同的剪裁与光源方向。
   void BindLighting(const BatchMaterial& material, const Instance& instance,
                     bool reflected, bool scatter = false);

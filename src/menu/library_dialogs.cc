@@ -135,17 +135,18 @@ void Library::Dialogs(Renderer* renderer, std::optional<std::string>* live_cast,
   if (!ImGui::IsPopupOpen(title))
     ImGui::OpenPopup(title);
   auto display_size = ImGui::GetIO().DisplaySize;
+  const float scale = std::max(1.f, opts_.touch_scale);
   float width = show_cast_       ? 1140.f
                 : confirm_exit_  ? 330.f
                 : show_about_    ? 390.f
                 : show_settings_ ? 575.f
                                  : 535.f;
-  float height = show_cast_ ? std::min(680.f, display_size.y - 24) : 0;
+  float height = show_cast_ ? std::min(680.f * scale, display_size.y - 24) : 0;
   if (show_cast_ || show_settings_)
     ImGui::SetNextWindowPos({display_size.x / 2, display_size.y / 2},
                             ImGuiCond_Always, {.5f, .5f});
-  ImGui::SetNextWindowSize({std::min(width, display_size.x - 24), height},
-                           ImGuiCond_Always);
+  ImGui::SetNextWindowSize(
+      {std::min(width * scale, display_size.x - 24), height}, ImGuiCond_Always);
   ImGui::SetNextWindowSizeConstraints(
       {0, 0}, {display_size.x - 16, display_size.y - 16});
   bool open = true;
@@ -162,15 +163,17 @@ void Library::Dialogs(Renderer* renderer, std::optional<std::string>* live_cast,
       } else
         ImGui::TextUnformatted("确认退出 AnyDIVA？");
       ImGui::Separator();
-      if (ImGui::Button(exit_yes_ ? "取消 (N)" : "[ 取消 ]  (N)", {125, 0}))
+      const ImVec2 button{125 * scale, 0};
+      if (ImGui::Button(exit_yes_ ? "取消 (N)" : "[ 取消 ]  (N)", button))
         AnswerPrompt(false);
       ImGui::SameLine();
       const char* action = confirm_clear_
                                ? (exit_yes_ ? "[ 清空 ]  (Y)" : "清空 (Y)")
                                : (exit_yes_ ? "[ 退出 ]  (Y)" : "退出 (Y)");
-      if (ImGui::Button(action, {125, 0}))
+      if (ImGui::Button(action, button))
         AnswerPrompt(true);
-      ImGui::TextDisabled("← → 选择   Enter 确认   Esc 取消");
+      if (!opts_.touch_scale)
+        ImGui::TextDisabled("← → 选择   Enter 确认   Esc 取消");
     } else if (show_settings_ && renderer) {
       SettingsUi(*renderer);
     } else if (show_cast_) {
@@ -192,7 +195,7 @@ void Library::Dialogs(Renderer* renderer, std::optional<std::string>* live_cast,
       ImGui::Separator();
       auto path = rom_.root.u8string();
       ImGui::TextWrapped("%s", reinterpret_cast<const char*>(path.c_str()));
-      if (ImGui::Button("关闭", {100, 0}))
+      if (ImGui::Button("关闭", {100 * scale, 0}))
         show_about_ = false;
     }
     if (dismiss_ || (!confirm_exit_ && !confirm_clear_ && !show_settings_ &&

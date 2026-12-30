@@ -3,15 +3,18 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "platform/resource_path.h"
@@ -345,6 +348,107 @@ void LooseLanguageLayers() {
           "Incorrect European fallback or Japanese base");
 }
 
+#ifndef _WIN32
+// 不依赖游戏安装。关闭的 DLC 用 -1 占位，不能误作已打开的包。
+void DescriptorErrors() {
+  auto files = std::make_shared<anydiva::CpkFiles>();
+  files->Add("diva_dlc00.cpk", -1);
+  for (auto name : {"diva_main.cpk", "../diva_dlc00.cpk", "DIVA_DLC00.CPK"}) {
+    try {
+      files->Add(name, -1);
+    } catch (const std::invalid_argument&) {
+      continue;
+    }
+    throw std::runtime_error("invalid or duplicate package accepted");
+  }
+  for (bool dlc : {false, true}) {
+    AssetOptions options;
+    options.dlc = dlc;
+    try {
+      MountAssets(files, options);
+    } catch (const std::runtime_error& error) {
+      const auto missing = dlc ? "diva_dlc00.cpk" : "diva_main.cpk";
+      Require(string_view(error.what()).find(missing) != string_view::npos,
+              "missing package not identified");
+      continue;
+    }
+    throw std::runtime_error("unopened package accepted");
+  }
+}
+
+// 使用与手机相同的调用约定。每个原描述符在 Add 返回后立即关闭。
+void DescriptorLibrary(const fs::path& game, bool dlc) {
+  AssetOptions options;
+  options.dlc = dlc;
+  options.mods = false;
+  const auto disk = anydiva::Rom::Open(game, options);
+  AssetInput retained;
+  string expected;
+  fs::path stale;
+  {
+    auto files = std::make_shared<anydiva::CpkFiles>();
+    for (string_view name : {"diva_main.cpk", "diva_main_region.cpk",
+                             "diva_dlc00.cpk", "diva_dlc00_region.cpk"}) {
+      if (!AssetIsFile(game / name))
+        continue;
+      if (!dlc && name.starts_with("diva_dlc")) {
+        files->Add(string(name), -1);
+        continue;
+      }
+      std::unique_ptr<FILE, decltype(&std::fclose)> file(
+          std::fopen((game / name).c_str(), "rb"), &std::fclose);
+      Require(bool(file), "cannot open " + string(name));
+      files->Add(string(name), ::fileno(file.get()));
+    }
+    const auto mobile = anydiva::Rom::Open(std::move(files), options);
+    Require(mobile.source.empty() && mobile.mount && !mobile.songs.empty() &&
+                mobile.songs.size() == disk.songs.size() &&
+                mobile.mount->DlcCount() == disk.mount->DlcCount() &&
+                mobile.mount->InstalledDlcCount() ==
+                    disk.mount->InstalledDlcCount(),
+            "descriptor library disagrees with disk");
+    for (const auto& song : mobile.songs) {
+      const auto* ref = disk.Find(song.id);
+      Require(ref && ref->title == song.title &&
+                  ref->charts.size() == song.charts.size(),
+              "song mismatch at PV " + std::to_string(song.id));
+      if (stale.empty() && song.Choose() && song.Choose()->exists) {
+        const auto sample = mobile.Prepare(song);
+        const auto reference = disk.Prepare(*ref);
+        Require(ref->Choose() && !sample.files.empty() &&
+                    sample.files.size() == reference.files.size() &&
+                    sample.bytes_read == reference.bytes_read,
+                "different asset headers");
+        stale = song.Choose()->path;
+        expected = AssetBytes(ref->Choose()->path);
+        retained.open(stale, std::ios::binary);
+      }
+    }
+    const auto overlay = mobile.mount->LanguageOverlay("base");
+    const auto reference = disk.mount->LanguageOverlay("base");
+    Require(overlay && reference &&
+                mobile.mount->LanguageOverlay("base") == overlay,
+            "lost descriptor language view");
+    for (auto name : {"pv_db.txt", "2d/spr_gam_cmn.farc"}) {
+      const auto path = overlay->Root() / name;
+      const auto src = AssetSource(path);
+      const auto ref = reference->Root() / name;
+      Require(src.starts_with("diva_") && AssetSource(ref).ends_with(src),
+              "wrong descriptor provenance");
+      const auto delta = anydiva::AssetTime(ref) - anydiva::AssetTime(path);
+      Require(delta >= std::chrono::seconds(0) &&
+                  delta < std::chrono::seconds(1),
+              "wrong descriptor timestamp");
+    }
+    std::cout << "FD library " << mobile.songs.size() << " songs, "
+              << mobile.mount->Summary() << '\n';
+  }
+  Require(!expected.empty() && !AssetIsFile(stale) &&
+              string(std::istreambuf_iterator<char>(retained), {}) == expected,
+          "old cursor invalidated by unmount");
+}
+#endif
+
 // 参照目录只提供原版脚本名和字节，不要求包内只有这批逻辑名。
 // 开关 --all 可选写出逐项结果，报告不含文件内容和本机根路径。
 void ScanCharts(const fs::path& root, const fs::path& loose,
@@ -488,6 +592,16 @@ void Installed(const fs::path& game, const fs::path& loose, bool all,
 
 int main(int argc, char** argv) {
   try {
+#ifndef _WIN32
+    // 这个入口仅作只读对照，不需要解包资源、模组目录或可写的临时目录。
+    if (argc >= 2 && string_view(argv[1]) == "--cpk") {
+      Require(argc == 3, "asset_io_test --cpk game_dir");
+      DescriptorLibrary(argv[2], false);
+      DescriptorLibrary(argv[2], true);
+      return 0;
+    }
+    DescriptorErrors();
+#endif
     Require(argc == 1 || argc == 3 ||
                 ((argc == 4 || argc == 5) && string_view(argv[3]) == "--all"),
             "asset_io_test [game_dir loose_rom [--all [new_report.csv]]]");

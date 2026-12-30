@@ -16,6 +16,11 @@ enum class Mode { kLibrary, kMovie, kRhythm, kPractice };
 struct Options {
   std::shared_ptr<Preferences> prefs;
   std::filesystem::path home, rom, font, output;
+  /// home 只作为安装和相对资源路径的基准，data_dir 供偏好、成绩、设计与日志使用。
+  std::filesystem::path data_dir;
+  const std::filesystem::path& DataDirectory() const {
+    return data_dir.empty() ? home : data_dir;
+  }
   AssetOptions assets;
   std::string backend = "auto", difficulty, cast, action, omit, menu;
   /// 规范化后的 ROM 语言目录代码。空表示命令行未指定，允许载入用户偏好。

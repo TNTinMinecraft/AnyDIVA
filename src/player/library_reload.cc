@@ -30,7 +30,7 @@ AssetOptions MountOptions(const Options& session, const AssetReload& request) {
 LibraryState::LibraryState(Rom source, const Options& settings)
     : rom(Checked(std::move(source))),
       options(settings),
-      scores(options.home / "rhythm-scores.json", rom),
+      scores(options.DataDirectory() / "rhythm-scores.json", rom),
       menu(rom, options, scores) {
 }
 
@@ -117,6 +117,11 @@ LibraryHost::Result LibraryHost::Update() {
     request_.reset();
     return Result::kCommitted;
   } catch (const std::exception& error) {
+    // Commit() consumes the ready future before constructing the replacement
+    // menu.  Clear the handle as well when construction fails, otherwise a
+    // second Update() sees a valid future but no request_ and tries to commit
+    // through a null request after the error has already been reported.
+    pending_ = {};
     request_.reset();
     current_->menu.RejectAssetReload(std::string("资源载入失败  ") +
                                      error.what());

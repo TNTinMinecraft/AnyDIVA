@@ -60,7 +60,7 @@ struct ShowLoad {
         title(req.song.title),
         chart(req.song.Choose() ? req.song.Choose()->label : "-"),
         log_path(opts.check ? opts.output / "load.log"
-                            : opts.home / "AnyDIVA.log") {
+                            : opts.DataDirectory() / "AnyDIVA.log") {
     Log("request",
         "mode=" + std::to_string(int(req.mode)) + " branch=" +
             std::to_string(req.branch.value_or(opts.branch)) + " dsc=" +

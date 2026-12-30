@@ -12,13 +12,6 @@
 #include "gameplay/rhythm.h"
 #include "resources/rom.h"
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 namespace {
 namespace fs = std::filesystem;
 using namespace anydiva;
@@ -155,21 +148,25 @@ void CheckPaths(const fs::path& dir) {
               !nested.Save(1, 1, {500, -1, "GREAT"}) &&
               Contents(path) == before,
           "Invalid score changed existing records");
-#ifdef _WIN32
-  // Permit reading the old file but prevent replacing it after a successful
-  // write to the temporary file. Releasing the handle should allow retry.
-  auto lock = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  Require(lock != INVALID_HANDLE_VALUE, "Cannot lock temporary score fixture");
+  // Windows CRT 的读句柄阻止替换，POSIX 上已打开的流仍须读到旧版本。
+  std::ifstream reader(path, std::ios::binary);
+  Require(reader.good(), "Cannot keep the previous score file open");
   const bool saved = nested.Save(1, 1, first);
-  CloseHandle(lock);
   auto sidecar = path;
   sidecar += ".tmp";
+  Require(std::string(std::istreambuf_iterator<char>(reader), {}) == before &&
+              !fs::exists(sidecar),
+          "Replacement changed a reader's snapshot or leaked a sidecar");
+  reader.close();
+#ifdef _WIN32
   Require(!saved && !nested.error.empty() && !nested.Get(1, 1) &&
-              !fs::exists(sidecar) && Contents(path) == before,
-          "Failed replacement leaked partial scores or a sidecar");
+              Contents(path) == before,
+          "Failed replacement leaked partial scores");
   Require(nested.Save(1, 1, first) && nested.error.empty(),
           "Retry after failed replacement");
+#else
+  Require(saved && nested.error.empty() && Scores(path).Get(1, 1),
+          "New readers did not see the replacement scores");
 #endif
 }
 

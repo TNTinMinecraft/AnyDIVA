@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
-#include <cstdio>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -11,20 +10,9 @@
 #include <utility>
 
 #include "gameplay/rhythm.h"
+#include "platform/atomic_file.h"
+#include "platform/number.h"
 #include "resources/rom.h"
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <io.h>
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace anydiva {
 namespace {
@@ -201,7 +189,7 @@ struct Reader {
     }
     T result;
     const auto end = text.data() + pos;
-    auto parsed = std::from_chars(begin, end, result);
+    auto parsed = platform::FromChars(begin, end, result);
     if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(result))
       Invalid();
     return result;
@@ -325,68 +313,6 @@ Records ReadFile(const fs::path& file) {
     throw runtime_error("Incomplete score file");
   return Reader{text}.Parse();
 }
-
-// 以独占创建的 .tmp 串行化本程序的写入者。创建失败时构造中止，绝不删除别人的临时文件。
-struct PendingFile {
-  fs::path path;
-  std::FILE* stream;
-  bool committed = false;
-
-  explicit PendingFile(fs::path destination) : path(std::move(destination)) {
-    path += ".tmp";
-#ifdef _WIN32
-    stream = _wfopen(path.c_str(), L"wbx");
-#else
-    stream = std::fopen(path.c_str(), "wbx");
-#endif
-    if (!stream)
-      throw runtime_error(
-          "Cannot create score file, check write access or an existing .tmp file");
-  }
-
-  PendingFile(const PendingFile&) = delete;
-  PendingFile& operator=(const PendingFile&) = delete;
-
-  ~PendingFile() {
-    if (stream)
-      std::fclose(stream);
-    std::error_code ignored;
-    if (!committed)
-      fs::remove(path, ignored);
-  }
-
-  // 先刷新用户态缓冲及系统文件，再关闭句柄。任一步失败都由析构函数移除本次临时文件。
-  void WriteAndClose(const string& bytes) {
-    if (std::fwrite(bytes.data(), 1, bytes.size(), stream) != bytes.size() ||
-        std::fflush(stream) != 0)
-      throw runtime_error("Cannot write scores");
-#ifdef _WIN32
-    if (_commit(_fileno(stream)) != 0)
-      throw runtime_error("Cannot flush scores");
-#else
-    if (fsync(fileno(stream)) != 0)
-      throw runtime_error("Cannot flush scores");
-#endif
-    int rc = std::fclose(stream);
-    stream = nullptr;
-    if (rc != 0)
-      throw runtime_error("Cannot close score file");
-  }
-
-  // 目标被占用时替换可能失败，只有系统确认成功后才解除临时文件清理责任。
-  void Commit(const fs::path& file, const string& bytes) {
-    WriteAndClose(bytes);
-#ifdef _WIN32
-    if (!MoveFileExW(path.c_str(), file.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-      throw runtime_error("Cannot replace score file, Windows error " +
-                          std::to_string(GetLastError()));
-#else
-    fs::rename(path, file);
-#endif
-    committed = true;
-  }
-};
 
 // 同分比较另一项未截断数值。两项全同则稳定排序保留曲库和难度顺序。
 void RankScores(std::vector<ScoreRow>& rows, ScoreView view) {
@@ -558,14 +484,14 @@ bool Scores::Commit(int pv, int level, Best best, RankChange* rank) {
     if (Merge(candidate, best, rank != nullptr)) {
       if (!path_.parent_path().empty())
         fs::create_directories(path_.parent_path());
-      PendingFile temp(path_);
+      platform::AtomicFile temp(path_, platform::AtomicFile::Naming::kFixed);
       latest = ReadFile(path_);
       previous = CalculateRank(latest);
       candidate = entry(latest);
       new_score = best.score > candidate.score;
       if (Merge(candidate, best, rank != nullptr)) {
         latest[id] = std::move(candidate);
-        temp.Commit(path_, Encode(latest));
+        temp.Commit(Encode(latest));
       }
     }
     rank_ = CalculateRank(latest);

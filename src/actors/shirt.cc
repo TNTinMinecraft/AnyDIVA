@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -11,15 +10,9 @@
 #include <system_error>
 #include <utility>
 
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
-
 #include <zlib.h>
 
+#include "platform/atomic_file.h"
 #include "sprites/sprites.h"
 
 namespace anydiva {
@@ -79,41 +72,6 @@ std::vector<std::uint8_t> Encode(const ShirtDesign& design) {
     throw std::runtime_error("Cannot encode shirt");
   data.resize(kMagic.size() + size);
   return data;
-}
-
-// 原子替换同目录中的单个设计。只有独占创建临时文件成功后才有权在异常时删除它。
-void WriteDesign(const fs::path& path, const std::vector<std::uint8_t>& data) {
-  auto tmp = path;
-#ifdef _WIN32
-  tmp += "." + std::to_string(GetCurrentProcessId()) + ".tmp";
-  auto* out = _wfopen(tmp.c_str(), L"wbx");
-#else
-  tmp += "." + std::to_string(getpid()) + ".tmp";
-  auto* out = std::fopen(tmp.c_str(), "wbx");
-#endif
-  if (!out)
-    throw std::runtime_error("Cannot create temporary shirt design");
-  bool ok = std::fwrite(data.data(), 1, data.size(), out) == data.size() &&
-            std::fflush(out) == 0;
-#ifdef _WIN32
-  ok = ok && _commit(_fileno(out)) == 0;
-#else
-  ok = ok && fsync(fileno(out)) == 0;
-#endif
-  ok = std::fclose(out) == 0 && ok;
-  std::error_code error;
-#ifdef _WIN32
-  ok = ok && MoveFileExW(tmp.c_str(), path.c_str(),
-                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-#else
-  if (ok)
-    fs::rename(tmp, path, error);
-  ok = ok && !error;
-#endif
-  if (!ok) {
-    fs::remove(tmp, error);
-    throw std::runtime_error("Cannot replace shirt design");
-  }
 }
 
 // 使用基础 BODY 自身的织物明暗。画布的上边朝向衣领，材质的 v 从下往上。
@@ -229,7 +187,8 @@ void SaveShirt(int slot, const ShirtDesign& design) {
   if (store.directory.empty())
     throw std::runtime_error("No shirt directory configured");
   fs::create_directories(store.directory);
-  WriteDesign(store.File(slot), encoded);
+  platform::AtomicFile(store.File(slot)).Commit(
+      {reinterpret_cast<const char*>(encoded.data()), encoded.size()});
   store.revision[slot] = store.next++;
 }
 

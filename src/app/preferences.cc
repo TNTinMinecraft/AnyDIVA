@@ -1,8 +1,6 @@
 #include "app/preferences.h"
 
 #include <algorithm>
-#include <atomic>
-#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -15,18 +13,8 @@
 #include <utility>
 
 #include "menu/menu_language.h"
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <io.h>
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
-#endif
+#include "platform/atomic_file.h"
+#include "platform/number.h"
 
 namespace anydiva {
 namespace {
@@ -191,7 +179,7 @@ struct Json {
       digits();
     }
     double v{};
-    auto result = std::from_chars(begin, text.data() + pos, v);
+    auto result = platform::FromChars(begin, text.data() + pos, v);
     if (result.ec != std::errc{} || result.ptr != text.data() + pos ||
         !std::isfinite(v))
       Bad();
@@ -762,72 +750,6 @@ string Encode(const Preferences& p, string_view extra) {
   return s;
 }
 
-struct Temp {
-  fs::path path;
-  std::FILE* f{};
-  bool done{};
-
-  explicit Temp(const fs::path& dst) {
-    // 独占新建，旧实例遗留的临时文件不应阻止保存或被当前实例删除。
-    static std::atomic<unsigned> serial{};
-#ifdef _WIN32
-    const auto pid = GetCurrentProcessId();
-#else
-    const auto pid = getpid();
-#endif
-    for (int attempt = 0; attempt < 16; ++attempt) {
-      path = dst;
-      path += "." + Num(pid) + "." + Num(serial.fetch_add(1)) + ".tmp";
-#ifdef _WIN32
-      f = _wfopen(path.c_str(), L"wbx");
-#else
-      f = std::fopen(path.c_str(), "wbx");
-#endif
-      if (f || errno != EEXIST)
-        break;
-    }
-    if (!f)
-      throw std::runtime_error("Cannot create preferences temporary file");
-  }
-
-  Temp(const Temp&) = delete;
-  Temp& operator=(const Temp&) = delete;
-
-  // 只清理自己成功创建且尚未提交的临时文件。
-  ~Temp() {
-    if (f)
-      std::fclose(f);
-    if (!done) {
-      std::error_code e;
-      fs::remove(path, e);
-    }
-  }
-
-  // 写入、刷新和关闭全部成功后才原子替换原文件，失败时原文件保持可用。
-  void Commit(const fs::path& dst, string_view bytes) {
-    if (std::fwrite(bytes.data(), 1, bytes.size(), f) != bytes.size() ||
-        std::fflush(f) != 0)
-      throw std::runtime_error("Cannot write preferences");
-#ifdef _WIN32
-    if (_commit(_fileno(f)) != 0)
-      throw std::runtime_error("Cannot flush preferences");
-#else
-    if (fsync(fileno(f)) != 0)
-      throw std::runtime_error("Cannot flush preferences");
-#endif
-    if (std::fclose(std::exchange(f, nullptr)) != 0)
-      throw std::runtime_error("Cannot close preferences");
-#ifdef _WIN32
-    if (!MoveFileExW(path.c_str(), dst.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-      throw std::runtime_error("Cannot replace preferences");
-#else
-    fs::rename(path, dst);
-#endif
-    done = true;
-  }
-};
-
 // 读取与保存前的版本检查共用同一套文件约束。空 optional 表示文件确实不存在。
 std::optional<string> ReadPayload(const fs::path& file) {
   std::error_code ec;
@@ -851,55 +773,6 @@ std::optional<string> ReadPayload(const fs::path& file) {
   return bytes;
 }
 
-// 串行化本程序的“读取当前版本、核对、替换”过程。正在写入的另一实例不会阻塞界面。
-class WriteLease {
-#ifdef _WIN32
-  HANDLE handle_{INVALID_HANDLE_VALUE};
-#else
-  int descriptor_{-1};
-#endif
- public:
-  // Windows 独占新建一次性的占位文件，句柄在进程退出时也会自动清理。绝不接管已有的同名文件。
-  explicit WriteLease(const fs::path& destination) {
-#ifdef _WIN32
-    auto marker = destination;
-    marker += L".saving";
-    handle_ = CreateFileW(
-        marker.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
-        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (handle_ == INVALID_HANDLE_VALUE) {
-      const auto reason = GetLastError();
-      if (reason == ERROR_FILE_EXISTS || reason == ERROR_SHARING_VIOLATION)
-        throw std::runtime_error(
-            "Preferences are being saved by another session");
-      throw std::runtime_error("Cannot lock preferences, Windows error " +
-                               Num(reason));
-    }
-#else
-    // 对目录加非阻塞建议锁，避免替换文件后将锁留在旧 inode 上。
-    descriptor_ = ::open(destination.parent_path().c_str(),
-                         O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (descriptor_ < 0)
-      throw std::runtime_error("Cannot lock preferences directory");
-    if (flock(descriptor_, LOCK_EX | LOCK_NB) != 0) {
-      ::close(descriptor_);
-      throw std::runtime_error(
-          "Preferences are being saved by another session");
-    }
-#endif
-  }
-
-  WriteLease(const WriteLease&) = delete;
-  WriteLease& operator=(const WriteLease&) = delete;
-
-  ~WriteLease() {
-#ifdef _WIN32
-    CloseHandle(handle_);
-#else
-    ::close(descriptor_);
-#endif
-  }
-};
 }  // namespace
 
 // 不存在的原文件与空文件不同。快照保留实际字节，外部编辑即使未更改文件大小也可识别。
@@ -953,7 +826,7 @@ bool Preferences::Save(const fs::path& file, bool check) const {
     ValidateUtf8(*next->bytes);
     const bool same_path = source_ && source_->file == next->file;
     // 进入和退出播放会连续保存相同配置，内容未变化时只读核对，跳过昂贵的系统刷盘。
-    std::optional<WriteLease> lease;
+    std::optional<platform::WriteLease> lease;
     if (!same_path || source_->bytes != next->bytes) {
       fs::create_directories(next->file.parent_path());
       lease.emplace(next->file);
@@ -963,8 +836,7 @@ bool Preferences::Save(const fs::path& file, bool check) const {
       if (same_path && current != source_->bytes)
         throw std::runtime_error(
             "Preferences changed in another session, kept the file on disk");
-      Temp temp(next->file);
-      temp.Commit(next->file, *next->bytes);
+      platform::AtomicFile(next->file).Commit(*next->bytes);
     }
     source_ = std::move(next);
     error.clear();

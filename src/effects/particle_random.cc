@@ -1,10 +1,10 @@
 #include "effects/particle_random.h"
 
 #include <bit>
-#include <cstdlib>
 #include <span>
 #include <system_error>
 
+#include "platform/platform.h"
 #include "resources/asset_io.h"
 
 namespace anydiva::glitter {
@@ -25,16 +25,6 @@ std::uint64_t Fingerprint(const ParticleRandomTable& table) {
     hash *= 1099511628211ULL;
   }
   return hash;
-}
-
-/// 支持跨盘 Steam 库，显式设置时禁止继续搜索其他位置。
-fs::path GameDirectory() {
-#ifdef _WIN32
-  const auto* dir = _wgetenv(L"ANYDIVA_GAME_DIR");
-#else
-  const auto* dir = std::getenv("ANYDIVA_GAME_DIR");
-#endif
-  return dir && *dir ? fs::path(dir) : fs::path{};
 }
 
 }  // namespace
@@ -62,7 +52,7 @@ std::unique_ptr<const ParticleRandomTable> ParticleRandomTable::Find(
   if (rom_root.empty())
     return nullptr;
   constexpr char kGame[] = "DivaMegaMix.exe";
-  const fs::path override_dir = GameDirectory();
+  const auto override_dir = platform::EnvironmentPath("ANYDIVA_GAME_DIR");
   if (!override_dir.empty())
     return Read(override_dir / kGame);
   const auto parent = rom_root.parent_path();
@@ -70,11 +60,10 @@ std::unique_ptr<const ParticleRandomTable> ParticleRandomTable::Find(
     return table;
   if (auto table = Read(parent.parent_path() / kGame))
     return table;
-#ifdef _WIN32
+  // 仅带盘符的资源根尝试同盘 Steam 库，其他路径没有此候选项。
   if (rom_root.is_absolute() && rom_root.root_name().native().size() == 2)
     return Read(rom_root.root_path() / "SteamLibrary" / "steamapps" / "common" /
                 "Hatsune Miku Project DIVA Mega Mix Plus" / kGame);
-#endif
   return nullptr;
 }
 

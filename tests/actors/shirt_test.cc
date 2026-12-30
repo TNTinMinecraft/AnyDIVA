@@ -196,10 +196,14 @@ void CheckWearing(const Rom& rom) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (argc != 2)
+  if (argc > 2)
     return 2;
   TemporaryShirts temp;
   CheckDrawing(temp);
+  if (argc == 1) {
+    std::cout << "Shirt drawing, five saved slots and failed saves passed\n";
+    return 0;
+  }
   CheckWearing(anydiva::Rom::Open(argv[1]));
   std::cout
       << "Shirts: five saved slots, 30 modules, both UV faces, overwrite, Live and draft preview passed\n";

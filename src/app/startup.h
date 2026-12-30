@@ -31,8 +31,9 @@ struct StartupReport {
 
 /// 未指定路径时只检查程序所在目录和它的 rom 子目录。显式请求只检查给定位置。
 StartupReport InspectStartup(const std::filesystem::path& home,
-                             const std::filesystem::path& requested = {});
-/// 在主线程显示 Windows 目录选择器。取消或平台不支持时返回空值。
+                             const std::filesystem::path& requested = {},
+                             const std::filesystem::path& data_dir = {});
+/// 在主线程打开系统目录选择器。取消时返回空值，不支持时提示使用显式路径。
 std::optional<std::filesystem::path> ChooseRomDirectory(
     const std::filesystem::path& initial = {});
 /// 检查并规范化配置中的目录。仅当允许交互时才提示重新选择，失败不改原配置。

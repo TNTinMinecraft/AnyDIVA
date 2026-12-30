@@ -69,9 +69,13 @@ void TestReload(LibraryHost& host, const Options& options, Renderer& renderer) {
     const bool old_dlc = options.assets.dlc;
     std::weak_ptr<AssetMount> previous = host->rom.mount;
     draw();
+    const bool resource_menu = host->menu.RomMode();
     host->menu.Key(SDLK_o, false);
     draw();
-    for (int i = 0; i < menu_settings::kLanguage; ++i)
+    // ROM options now opens the resource-backed extended page. Language is
+    // row 4 there, while the old ImGui transaction used the enum value 5.
+    const int language_row = resource_menu ? 4 : menu_settings::kLanguage;
+    for (int i = 0; i < language_row; ++i)
       host->menu.Key(SDLK_DOWN, false);
     const int steps = Language(target) - Language(old_language);
     for (int i = 0; i < std::abs(steps); ++i)

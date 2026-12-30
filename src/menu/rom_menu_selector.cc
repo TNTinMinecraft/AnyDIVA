@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <exception>
 #include <stdexcept>
@@ -15,6 +14,7 @@
 #include "menu/library_catalog.h"
 #include "menu/rom_menu_state.h"
 #include "menu/selector_groups.h"
+#include "platform/number.h"
 #include "sprites/song_art.h"
 #include "sprites/sprites.h"
 
@@ -258,8 +258,8 @@ bool RomMenu::State::DrawSongRow(AnimationBook& book, MenuOverlay& ui,
     constexpr Rating ranges[] = {
         {1, 4.5f, 2}, {3, 6.5f, 10}, {4, 10, 18}, {6, 10, 31}, {6, 10, 40}};
     float rating{};
-    auto parse = std::from_chars(c->level.data(),
-                                 c->level.data() + c->level.size(), rating);
+    auto parse = platform::FromChars(c->level.data(),
+                                     c->level.data() + c->level.size(), rating);
     if (parse.ec == std::errc{} && std::isfinite(rating)) {
       auto r = ranges[difficulty];
       if (rating < r.first || rating > r.last)

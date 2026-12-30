@@ -10,15 +10,8 @@
 #include <string_view>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
+#include "resources/cp932.h"
+#include "resources/utf8.h"
 
 namespace anydiva {
 namespace {
@@ -55,48 +48,17 @@ uint64_t Big(Bytes bytes, std::size_t at, unsigned width) {
   return value;
 }
 
-// 本机目录全部是 ASCII。非 ASCII 的旧式目录要先按 932 转码，避免把双字节字符
-// 中的 0x5C 当成反斜杠。UTF-8 路径同样先验证编码，再进行路径检查。
+// 先解码，后检查路径。CP932 的双字节尾码可能与目录分隔符 0x5C 相同。
 string DecodeText(string_view text, bool utf8) {
   if (std::all_of(text.begin(), text.end(),
                   [](unsigned char c) { return c < 128; }))
     return string(text);
-#ifdef _WIN32
-  const auto code = utf8 ? CP_UTF8 : 932u;
-  std::wstring wide(text.size(), L'\0');
-  const auto count =
-      MultiByteToWideChar(code, MB_ERR_INVALID_CHARS, text.data(),
-                          int(text.size()), wide.data(), int(wide.size()));
-  Require(count > 0, "invalid text encoding");
-  if (utf8)
-    return string(text);
-  string result(3 * static_cast<std::size_t>(count), '\0');
-  const auto size =
-      WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), count,
-                          result.data(), int(result.size()), nullptr, nullptr);
-  Require(size > 0, "invalid Shift-JIS string");
-  result.resize(static_cast<std::size_t>(size));
-  return result;
-#else
-  Require(utf8, "non-ASCII Shift-JIS names require Windows");
-  for (std::size_t i = 0; i < text.size();) {
-    const auto first = static_cast<unsigned char>(text[i++]);
-    if (first < 128)
-      continue;
-    Require(first >= 0xc2 && first <= 0xf4, "invalid UTF-8 lead");
-    const unsigned extra = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
-    Require(extra <= text.size() - i, "short UTF-8 sequence");
-    const auto second = static_cast<unsigned char>(text[i]);
-    Require(!((first == 0xe0 && second < 0xa0) ||
-              (first == 0xed && second >= 0xa0) ||
-              (first == 0xf0 && second < 0x90) ||
-              (first == 0xf4 && second >= 0x90)),
-            "invalid UTF-8 scalar");
-    for (unsigned n = 0; n < extra; ++n)
-      Require((text[i++] & 0xc0) == 0x80, "invalid UTF-8 continuation");
-  }
+  if (!utf8)
+    return unicode::Cp932ToUtf8(text);
+  auto rest = text;
+  while (!rest.empty())
+    Require(unicode::NextCodepoint(rest) <= 0x10ffff, "invalid UTF-8 text");
   return string(text);
-#endif
 }
 
 // 只借用本次调用的字节。列描述符解析一次，常量和逐行值各自记录首字节的偏移。

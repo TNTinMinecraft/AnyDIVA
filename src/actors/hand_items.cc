@@ -1,8 +1,8 @@
-#include <charconv>
 #include <mutex>
 #include <vector>
 
 #include "actors/props.h"
+#include "platform/number.h"
 #include "resources/a3da.h"
 #include "resources/asset_io.h"
 
@@ -58,7 +58,7 @@ HandItemTable ReadHandItems(std::istream& input) {
     else if (key == "hand_scale") {
       float scale{};
       auto [end, error] =
-          std::from_chars(value.data(), value.data() + value.size(), scale);
+          platform::FromChars(value.data(), value.data() + value.size(), scale);
       if (error == std::errc{} && end == value.data() + value.size() &&
           scale > 0 && scale <= 2)
         item.scale = scale;

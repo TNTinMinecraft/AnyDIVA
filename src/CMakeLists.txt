@@ -1,9 +1,27 @@
 # 这里只登记工程自己的翻译单元。第三方库和平台依赖统一在上一级配置。
 # 按所属目录显式列出文件，新增源码时需选择它使用的运行环境。
 
+# 摘要实现与 Mbed TLS 对象在同一静态库内，调用方无须包含后端头文件。
+target_sources(diva_archive PRIVATE platform/sha256.cc platform/resource_path.cc)
+
+# 不把桌面目录选择器或对应的系统框架带入移动端与无窗口构建。
+if(ANYDIVA_DESKTOP AND WIN32)
+  target_sources(diva_core PRIVATE platform/directory_picker_win.cc)
+  target_link_libraries(diva_core PRIVATE ole32 user32)
+elseif(ANYDIVA_DESKTOP AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  target_sources(diva_core PRIVATE platform/directory_picker_mac.mm)
+  set_target_properties(diva_core PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+  target_compile_options(diva_core PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+  find_library(ANYDIVA_APPKIT AppKit REQUIRED)
+  target_link_libraries(diva_core PRIVATE "${ANYDIVA_APPKIT}")
+else()
+  target_sources(diva_core PRIVATE platform/directory_picker_stub.cc)
+endif()
+
 # 原始资源、脚本和模拟可在无窗口的工具、测试中复用。
 target_sources(diva_core PRIVATE
   app/arguments.cc app/preferences.cc app/startup.cc
+  platform/platform.cc platform/atomic_file.cc platform/runtime.cc
   resources/rom.cc resources/song_text.cc resources/song_backdrop.cc
   resources/song_availability.cc resources/mod_lyrics.cc
   resources/dsc.cc resources/dsc_projection.cc resources/dsc_sampling.cc

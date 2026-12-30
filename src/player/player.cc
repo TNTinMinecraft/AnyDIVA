@@ -215,7 +215,7 @@ class Session {
     // 后台构建演出会读取内存里的音量和键位。自动保存只控制文件写入。
     if (!explicit_save && !catalog_->menu.AutoSave())
       return false;
-    if (!prefs.Save(opts_.home / "preferences.json")) {
+    if (!prefs.Save(opts_.DataDirectory() / "preferences.json")) {
       catalog_->menu.error = "设置未保存  " + prefs.error;
       std::cerr << catalog_->menu.error << '\n';
       return false;

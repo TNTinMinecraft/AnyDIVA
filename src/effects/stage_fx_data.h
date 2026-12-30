@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -21,6 +20,7 @@
 #include <vector>
 
 #include "animation/rig_math.h"
+#include "platform/number.h"
 #include "resources/object_set.h"
 #include "resources/rom.h"
 #include "scene/scene.h"
@@ -83,7 +83,7 @@ struct Table {
   float Number(std::string_view key, size_t i = 0) const {
     auto& s = Text(key, i);
     float value{};
-    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+    auto [ptr, ec] = platform::FromChars(s.data(), s.data() + s.size(), value);
     Check(ec == std::errc{} && ptr == s.data() + s.size() &&
               std::abs(value) < 1.e6f,
           "Invalid stage effect value");

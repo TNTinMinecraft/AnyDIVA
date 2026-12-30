@@ -11,16 +11,7 @@
 #include <utility>
 #include <variant>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
-
+#include "platform/resource_path.h"
 #include "resources/mod_lyrics.h"
 
 namespace anydiva {
@@ -349,18 +340,10 @@ class TomlReader {
 
 // 防止路径中的任一级目录、最终配置或字符串文件经链接、目录联接点转出。
 void RejectRedirect(const fs::path& path) {
-#ifdef _WIN32
-  const auto flags = GetFileAttributesW(path.c_str());
-  if (flags == INVALID_FILE_ATTRIBUTES) {
-    const auto code = GetLastError();
-    if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)
-      return;
+  const auto state = platform::InspectResourcePath(path);
+  if (state == platform::ResourcePathState::kInaccessible)
     throw runtime_error("Cannot inspect path");
-  }
-  if (flags & FILE_ATTRIBUTE_REPARSE_POINT)
-#else
-  if (fs::is_symlink(fs::symlink_status(path)))
-#endif
+  if (state == platform::ResourcePathState::kRedirected)
     throw runtime_error("Linked paths are not supported");
 }
 

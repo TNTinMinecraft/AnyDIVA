@@ -143,7 +143,7 @@ void RomMenu::State::Compose(const PipelineSettings& quality, int msaa) {
     DrawSongSelector(ui, page_frame, age, confirmed, time);
   else if (page_ == Page::kCustom)
     DrawCustom(ui, page_frame, time);
-  else if (page_ == Page::kOptions && option_assets_)
+  else if (page_ == Page::kOptions)
     DrawOptions(ui, page_frame);
   else
     DrawAuxiliaryPanel(quality, msaa);
@@ -193,11 +193,17 @@ void RomMenu::Key(SDL_Keycode key) {
   state_->HandleKey(key);
 }
 
+void RomMenu::OpenOptions() {
+  state_->OpenExtendedOptions();
+}
+
 bool RomMenu::Pointer(float x, float y, float wheel, bool left, bool right) {
   return state_->HandlePointer(x, y, wheel, left, right);
 }
 
 RomMenuFrame RomMenu::Compose(const PipelineSettings& quality, int msaa) {
+  state_->extended_quality_ = quality;
+  state_->extended_msaa_ = msaa;
   state_->Compose(quality, msaa);
   return {state_->canvas_.Commands(),
           std::exchange(state_->switch_menu_, false)};

@@ -19,6 +19,7 @@
 #include "physics/osage_transition.h"
 #include "physics/solver_force.h"
 #include "physics/solver_internal.h"
+#include "platform/number.h"
 
 namespace anydiva::rig {
 namespace {
@@ -65,7 +66,7 @@ float Number(const Row& row, const std::string& key) {
   const auto& text = row.at(key);
   float value{};
   const auto* end = text.data() + text.size();
-  const auto [pos, error] = std::from_chars(text.data(), end, value);
+  const auto [pos, error] = platform::FromChars(text.data(), end, value);
   Check(error == std::errc{} && pos == end && std::isfinite(value),
         "Invalid number in " + key);
   return value;

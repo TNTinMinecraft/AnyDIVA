@@ -303,7 +303,7 @@ void RomMenu::State::Accept() {
   } else if (page_ == Page::kContent)
     GoToPage(Page::kSongs);
   else if (page_ == Page::kOptions)
-    library_.show_settings_ = true;
+    OpenExtendedOptions();
 }
 
 // 标题、主菜单和开始设置需等待确认动画，离线交互测试可立即执行。
@@ -471,7 +471,16 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
     return CustomKey(key);
   if (selector_closing_ >= 0)
     return;
-  if (page_ == Page::kOptions && option_assets_) {
+  if (page_ == Page::kOptions) {
+    if (extended_options_) {
+      ExtendedKey(key);
+      return;
+    }
+    if (!option_assets_) {
+      if (key == SDLK_ESCAPE)
+        GoToPage(Page::kMain);
+      return;
+    }
     if (key == SDLK_ESCAPE && !library_.error.empty() &&
         options_.Prompt() == OptionMenu::Dialog::kNone)
       library_.error.clear();
@@ -578,7 +587,7 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
       play_mode_ = key == SDLK_g ? 0 : key == SDLK_v ? 1 : 2;
       focus_changed_ = Now();
     } else if (key == SDLK_o)
-      library_.show_settings_ = true;
+      OpenExtendedOptions();
     else if (key == SDLK_r)
       OpenCustom();
     else if (key == SDLK_SLASH)
@@ -640,7 +649,7 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
       ShowHint(
           "P 试听    F1 收藏    A 歌单    T 排序    R 选人    F3 画风    F4 服装    F7 菜单    Ctrl+F 搜索");
     else if (key == SDLK_o)
-      library_.show_settings_ = true;
+      OpenExtendedOptions();
     else if (key == SDLK_g || key == SDLK_v) {
       GoToPage(Page::kStart);
       HandleKey(key);
@@ -693,8 +702,16 @@ bool RomMenu::State::HandlePointer(float x, float y, float wheel, bool left,
     wheel_remainder_ = 0;
     return true;
   }
-  if (page_ == Page::kOptions && option_assets_) {
-    if (right)
+  if (page_ == Page::kOptions) {
+    if (extended_options_) {
+      if (right)
+        ExtendedKey(SDLK_ESCAPE);
+      else
+        ExtendedPointer(x, y, wheel, left);
+    } else if (!option_assets_) {
+      if (right)
+        HandleKey(SDLK_ESCAPE);
+    } else if (right)
       OptionKey(SDLK_ESCAPE);
     else
       OptionPointer(x, y, wheel, left);

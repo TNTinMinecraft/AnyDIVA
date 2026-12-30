@@ -8,6 +8,9 @@
 #include <string_view>
 #include <vector>
 
+#include "platform/sha256.h"
+#include "resources/cp932.h"
+
 namespace {
 using anydiva::CpkHeader;
 using anydiva::ParseCpkHeader;
@@ -113,7 +116,8 @@ Bytes Header(uint64_t blob = 0) {
 
 // 物理顺序反转，行末故意多两个填充字节。空 UserString 和常量目录不占行宽。
 Bytes Toc(std::string_view dir = "rom\\script",
-          std::string_view file = "a.dsc") {
+          std::string_view file = "a.dsc",
+          std::string_view first = "B.dsc") {
   Table t;
   t.Field(0x3a, "DirName", 4, t.AddText(dir));
   t.Field(0x5a, "FileName");
@@ -131,7 +135,7 @@ Bytes Toc(std::string_view dir = "rom\\script",
     Append(t.rows, 4, id);
     Append(t.rows, 2, 0xffff);
   };
-  row("B.dsc", 32, 0, kLast, 1);
+  row(first, 32, 0, kLast, 1);
   row(file, 7, 13, kContent, 0);
   return t.Finish(2, 26);
 }
@@ -169,12 +173,64 @@ void ValidTables() {
         "root or legacy ASCII name");
   Check(ParseCpkToc(Toc("rom", "歌.dsc"), h)[1].name == "rom/歌.dsc",
         "UTF-8 file name");
-#ifdef _WIN32
-  auto sjis = Toc("rom", "\x83\x5c.dsc");
-  sjis[9] = 0;
-  Check(ParseCpkToc(sjis, h)[1].name == "rom/ソ.dsc",
-        "Shift-JIS trail byte interpreted as path separator");
-#endif
+  for (auto name : {"\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe3\x81", "\x80"})
+    Reject([&] { ParseCpkToc(Toc("rom", name), h); }, "invalid UTF-8");
+}
+
+void LegacyNames() {
+  const auto header = ParseCpkHeader(Header(), kEnd);
+  auto name = [&](std::string_view dir, std::string_view file,
+                  std::string_view first = "B.dsc") {
+    auto toc = Toc(dir, file, first);
+    toc[9] = 0;
+    return ParseCpkToc(toc, header)[1].name;
+  };
+  Check(name("rom\\\x83\x5c\\sub", "\x83\x5c.dsc") == "rom/ソ/sub/ソ.dsc",
+        "CP932 trail byte interpreted as path separator");
+  Check(name("rom", "\x81\x60\x87\x40\xfa\x40\xa1\xdf.dsc") ==
+            "rom/～①ⅰ｡ﾟ.dsc",
+        "CP932 punctuation, extensions or halfwidth kana");
+  Check(name("", "\xf0\x40\xf9\xfc") == "\ue000\ue757",
+        "CP932 private use range");
+  for (auto bad : {"\x81", "\x81\x7f", "\x81\xad", "\xfc\x4c", "\xa0",
+                   "\xfd", "\xfe", "\xff", "\x83\x5c\\x", "\x83\x5c/x"})
+    Reject([&] { name("rom", bad); }, "invalid CP932 file name");
+  Reject([&] { name("\x83\x5c\\..", "a.dsc"); }, "unsafe CP932 directory");
+  Reject([&] { name("rom", "\xee\xef.dsc", "\xfa\x40.dsc"); },
+         "CP932 aliases collided after conversion");
+}
+
+// 独立基准使用 Python cp932 严格解码，按旧读取器规则排除 A0、FD..FF。
+// 先列 256 个单字节，再按首字节和尾字节升序枚举 60 × 256 个组合。
+// 每项存一个长度字节和 UTF-8 结果，拒绝的输入只存零。
+void LegacyMapping() {
+  std::string results;
+  int accepted = 0;
+  auto sample = [&](std::string_view input) {
+    try {
+      const auto value = anydiva::unicode::Cp932ToUtf8(input);
+      results += static_cast<char>(value.size());
+      results += value;
+      ++accepted;
+    } catch (const std::runtime_error&) {
+      results += '\0';
+    }
+  };
+  for (int byte = 0; byte <= 255; ++byte) {
+    const char single = static_cast<char>(byte);
+    sample({&single, 1});
+  }
+  for (int lead = 0x81; lead <= 0xfc; ++lead) {
+    if (lead >= 0xa0 && lead < 0xe0)
+      continue;
+    for (int trail = 0; trail <= 255; ++trail) {
+      const char pair[] = {static_cast<char>(lead), static_cast<char>(trail)};
+      sample({pair, 2});
+    }
+  }
+  Check(accepted == 9796 && anydiva::Sha256::Digest(results) ==
+            "672d7303f2a4e8ff5c141ed3b8f40838e112809c51382f97a3f9c6486a633ca4",
+        "CP932 mapping or error handling changed");
 }
 
 // 所有截断位置都应安全失败。表头声称的行和池位置仅能引用声明长度内的字节。
@@ -267,6 +323,8 @@ void FileBounds() {
 int main() {
   try {
     ValidTables();
+    LegacyNames();
+    LegacyMapping();
     TableBounds();
     FileBounds();
     std::cout << "Plain @UTF CPK index: " << checks << " checks passed\n";

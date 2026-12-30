@@ -1,8 +1,9 @@
 #include "resources/camera_settings.h"
 
-#include <charconv>
 #include <cmath>
 #include <string>
+
+#include "platform/number.h"
 
 namespace anydiva {
 namespace {
@@ -46,7 +47,7 @@ T Number(string_view value, T fallback) {
     return fallback;
   T result{};
   const auto* end = value.data() + value.size();
-  const auto parsed = std::from_chars(value.data(), end, result);
+  const auto parsed = platform::FromChars(value.data(), end, result);
   return parsed.ec == std::errc{} && parsed.ptr == end && std::isfinite(result)
              ? result
              : fallback;

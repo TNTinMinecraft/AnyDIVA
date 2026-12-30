@@ -4,14 +4,15 @@
 #include <chrono>
 #include <optional>
 
+#include "platform/runtime.h"
+
 namespace anydiva::player {
 
 /// 交互演出的主线程节拍。限制采样频率，不改写音频、脚本时间或物理步长。
 class PlaybackPacer {
  public:
   /// 一个播放器复用一个等待对象。平台无高精度计时器时使用标准库。
-  PlaybackPacer();
-  ~PlaybackPacer();
+  PlaybackPacer() = default;
   PlaybackPacer(const PlaybackPacer&) = delete;
   PlaybackPacer& operator=(const PlaybackPacer&) = delete;
 
@@ -29,9 +30,7 @@ class PlaybackPacer {
   bool TryAdvance(Clock::time_point now);
 
   std::optional<Clock::time_point> deadline_;
-#ifdef _WIN32
-  void* timer_ = nullptr;
-#endif
+  platform::WaitTimer timer_;
 };
 
 }  // namespace anydiva::player

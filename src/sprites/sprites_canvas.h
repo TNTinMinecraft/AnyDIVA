@@ -100,11 +100,12 @@ struct Canvas {
   SceneImage& image;
   bool drawn = false;
   Output output;
-  std::vector<Draw> pending;
-  std::vector<Draw>* previous;
+  std::vector<sprites::Draw> pending;
+  std::vector<sprites::Draw>* previous;
 
   /// 借用输出图像和可选的上一帧命令。历史仅允许在同一目标与相同输出格式之间复用。
-  explicit Canvas(SceneImage& target, std::vector<Draw>* history = nullptr,
+  explicit Canvas(SceneImage& target,
+                  std::vector<sprites::Draw>* history = nullptr,
                   Output format = Output::kStraight)
       : image(target), output(format), previous(history) {}
 

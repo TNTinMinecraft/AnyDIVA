@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -24,6 +23,7 @@
 #include <stb_vorbis.c>
 
 #include "media/audio_output.h"
+#include "platform/number.h"
 #include "resources/archive.h"
 #include "resources/asset_io.h"
 #include "resources/rom.h"
@@ -106,7 +106,7 @@ T Number(const Fields& fields, const std::string& name, T fallback) {
   const std::string& value = i->second;
   T result{};
   auto end = value.data() + value.size();
-  auto [ptr, err] = std::from_chars(value.data(), end, result);
+  auto [ptr, err] = platform::FromChars(value.data(), end, result);
   return err == std::errc{} && ptr == end && std::isfinite(result) ? result
                                                                    : fallback;
 }

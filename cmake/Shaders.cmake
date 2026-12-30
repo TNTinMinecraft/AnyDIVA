@@ -10,9 +10,9 @@ if(ANYDIVA_SHADERC)
   add_custom_command(OUTPUT "${shader_header}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
     COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compile.py"
-            "${ANYDIVA_SHADERC}" --output "${shader_header}"
+            "${ANYDIVA_SHADERC}" "${BGFX_DIR}/src" --output "${shader_header}"
     DEPENDS ${shader_sources} shaders/compile.py "${ANYDIVA_SHADERC}"
-            deps/engine/bgfx/src/bgfx_shader.sh deps/engine/bgfx/src/bgfx_compute.sh
+            "${BGFX_DIR}/src/bgfx_shader.sh" "${BGFX_DIR}/src/bgfx_compute.sh"
     COMMENT "Compiling and checking embedded bgfx programs"
     VERBATIM)
   add_custom_target(anydiva_shaders DEPENDS "${shader_header}")

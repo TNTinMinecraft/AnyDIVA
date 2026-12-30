@@ -3,12 +3,12 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <string>
 #include <system_error>
 
 #include "gameplay/scores.h"
+#include "platform/number.h"
 #include "resources/rom.h"
 
 namespace anydiva::selector {
@@ -45,7 +45,7 @@ inline int HalfStars(const Chart* chart) {
     return 0;
   float value{};
   auto first = chart->level.data(), end = first + chart->level.size();
-  auto [stop, error] = std::from_chars(first, end, value);
+  auto [stop, error] = platform::FromChars(first, end, value);
   if (error != std::errc{} || stop != end || !std::isfinite(value) ||
       value <= 0 || value > 10)
     return 0;

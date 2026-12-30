@@ -17,6 +17,7 @@
 #include "effects/effects.h"
 #include "effects/particle_motion.h"
 #include "effects/particle_random.h"
+#include "platform/number.h"
 #include "resources/dsc.h"
 #include "resources/object_set.h"
 #include "resources/rom.h"
@@ -984,7 +985,7 @@ constexpr std::array<int, 18> kJoints{13,  36,  4,   9,   107, 108,
                                       110, 124, 143, 144, 146, 160,
                                       179, 180, 182, 186, 187, 189};
 
-struct Attachment {
+struct AttachmentState {
   std::unique_ptr<MotionPlayer> player;
 
   struct Pose {
@@ -1505,7 +1506,7 @@ struct Particles::Data {
   RandomState random;
   std::optional<double> previous;
 
-  std::map<int, Attachment> attachments;
+  std::map<int, AttachmentState> attachments;
   std::map<uint64_t, PropTrack> props;
   const Rom* rom{};
   std::optional<Song> song;
@@ -1603,7 +1604,7 @@ struct Particles::Data {
         auto& text = it->second;
         float f{};
         auto [last, ec] =
-            std::from_chars(text.data(), text.data() + text.size(), f);
+            platform::FromChars(text.data(), text.data() + text.size(), f);
         if (ec == std::errc{} && last == text.data() + text.size() && f > 0 &&
             f <= 128)
           gains[Lower(value)] = f;

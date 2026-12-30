@@ -14,7 +14,10 @@
 #include <string_view>
 #include <vector>
 
+#include "platform/resource_path.h"
+#include "resources/archive.h"
 #include "resources/mod_source.h"
+#include "resources/rom.h"
 
 namespace {
 
@@ -99,7 +102,9 @@ struct Fixture {
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
 
-  Fixture() { Require(fs::create_directory(dir), "fixture directory exists"); }
+  Fixture() {
+    Require(fs::create_directory(dir), "fixture directory exists");
+  }
 
   ~Fixture() {
     std::error_code ec;
@@ -114,6 +119,49 @@ struct Fixture {
     Require(static_cast<bool>(output << data), "cannot create fixture");
   }
 };
+
+// 可选文件允许缺失。文件链接和悬空链接都必须在资源查询和 ROM 定位时被拒绝。
+void ResourcePaths() {
+  using anydiva::platform::InspectResourcePath;
+  using State = anydiva::platform::ResourcePathState;
+  Fixture temp;
+  temp.Put("rom/data.bin", "asset");
+  anydiva::Rom rom;
+  rom.root = temp.dir / "rom";
+  const auto file = rom.Local("data.bin");
+  const auto absent = rom.Local("optional/missing.bin");
+  Require(InspectResourcePath(rom.root) == State::kPlain &&
+              InspectResourcePath(file) == State::kPlain &&
+              AssetBytes(file) == "asset",
+          "regular resource path rejected");
+  Require(InspectResourcePath(absent) == State::kMissing &&
+              !AssetIsFile(absent) && !AssetInput(absent),
+          "missing optional resource misclassified");
+
+  std::error_code ec;
+  const auto link = rom.root / "link.bin";
+  fs::create_symlink(file, link, ec);
+  if (ec) {
+    std::cout << "file symlink fixture unavailable (" << ec.value() << ")\n";
+    return;
+  }
+  const auto check_link = [&] {
+    Require(InspectResourcePath(link) == State::kRedirected &&
+                !AssetIsFile(link) && !AssetInput(link),
+            "linked file exposed as a resource");
+    try {
+      (void)rom.Local("link.bin");
+    } catch (const std::runtime_error& error) {
+      Require(string_view(error.what()).starts_with("Redirected ROM path: "),
+              "unexpected ROM path error");
+      return;
+    }
+    throw std::runtime_error("linked ROM path accepted");
+  };
+  check_link();
+  Require(fs::remove(file), "could not prepare dangling symlink");
+  check_link();
+}
 
 // 在同一份已解包 ROM 上同时打开两组模组，验证普通文件、追加表、标签互不污染。
 void OverlayFixture() {
@@ -165,6 +213,11 @@ void OverlayFixture() {
   fs::create_directory_symlink(temp.dir / "outside", link, link_error);
   if (link_error)
     std::cout << "symlink fixture unavailable (" << link_error.value() << ")\n";
+  else
+    Require(!anydiva::AssetIsDirectory(link) &&
+                !AssetIsFile(link / "sub/hidden.bin") &&
+                !AssetInput(link / "sub/hidden.bin"),
+            "redirected directory exposed a loose resource");
 
   AssetOptions options;
   options.language = "cn";
@@ -389,6 +442,13 @@ void Installed(const fs::path& game, const fs::path& loose, bool all,
               AssetBytes(base / set) == farc,
           "original CPK data");
   ConcurrentReads(base / set, farc, base / dlc, dlc_bytes);
+  const auto members = anydiva::ArchiveNames(loose / set);
+  Require(!members.empty() && anydiva::ArchiveNames(base / set) == members,
+          "Mounted FARC directory differs from loose ROM");
+  for (const auto& name : members)
+    Require(anydiva::ArchiveRead(base / set, name) ==
+                anydiva::ArchiveRead(loose / set, name),
+            "Mounted FARC member differs from loose ROM");
 
   options.mods = true;
   options.mods_dir = game / "mods";
@@ -431,6 +491,7 @@ int main(int argc, char** argv) {
     Require(argc == 1 || argc == 3 ||
                 ((argc == 4 || argc == 5) && string_view(argv[3]) == "--all"),
             "asset_io_test [game_dir loose_rom [--all [new_report.csv]]]");
+    ResourcePaths();
     OverlayFixture();
     LooseLanguageLayers();
     if (argc >= 3)

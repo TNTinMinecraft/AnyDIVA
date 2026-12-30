@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "platform/number.h"
 #include "resources/archive.h"
 #include "resources/asset_io.h"
 #include "resources/dsc.h"
@@ -119,7 +120,7 @@ struct Pending {
         return 1.f;
       Text s = it->second;
       float g{};
-      auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), g);
+      auto [end, ec] = platform::FromChars(s.data(), s.data() + s.size(), g);
       if (ec != std::errc{} || end != s.data() + s.size() ||
           !(g >= 0 && g <= 8))
         throw std::runtime_error("invalid sound volume");

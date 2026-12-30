@@ -3,25 +3,21 @@
 // Original module: MikuMikuLibrary/Archives/CriMw/{CpkArchive,UtfTable}.cs
 #include "cpk/mml_cpk.h"
 
-#include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
+#include <mutex>
 #include <stdexcept>
+#include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-
-// bcrypt.h 使用 Windows SDK 的句柄类型。
-#include <bcrypt.h>
-#endif
+#include <mbedtls/cipher.h>
 
 namespace mml {
 namespace {
 using std::uint64_t;
 constexpr std::size_t kBlock = 16;
 
-#ifdef _WIN32
-// 兼容已使用的 MikuMikuLibrary 格式配置。算法和填充交给系统 CNG。
+// 沿用已有的 MikuMikuLibrary 归档配置，各平台由同一库处理算法和填充。
 constexpr std::array<std::uint8_t, 32> kProfile = {
     0xCF, 0x53, 0xBF, 0x9C, 0x37, 0x67, 0xAF, 0xB0, 0x35, 0x54, 0x4E,
     0xB9, 0x96, 0xAA, 0x24, 0x39, 0x26, 0x5D, 0x40, 0x89, 0x7E, 0xD0,
@@ -30,12 +26,11 @@ constexpr std::array<std::uint8_t, 16> kInitialState = {
     0xC2, 0x55, 0xFD, 0x73, 0xD8, 0x30, 0xFA, 0xEF,
     0xD5, 0x32, 0x08, 0x54, 0xA2, 0x26, 0x44, 0x14};
 
-void CheckStatus(NTSTATUS status) {
-  if (!BCRYPT_SUCCESS(status))
+void CheckStatus(int status) {
+  if (status != 0)
     throw std::runtime_error("CPK stream operation failed (" +
                              std::to_string(status) + ")");
 }
-#endif
 
 // 目录外头在磁盘上为小端，UTF 表的所有内部字段由上层按大端解析。
 uint64_t Little64(const std::uint8_t* bytes) {
@@ -46,40 +41,37 @@ uint64_t Little64(const std::uint8_t* bytes) {
 }
 }  // namespace
 
+// 每个包独占上下文和工作区，由 CpkReader 的包锁串行访问。初始化失败时
+// 已构造的成员也会释放，公开头文件不依赖具体后端。
+struct CpkSource::Cipher {
+  mbedtls_cipher_context_t context;
+  std::vector<unsigned char> output;
+
+  Cipher() { mbedtls_cipher_init(&context); }
+  ~Cipher() { mbedtls_cipher_free(&context); }
+  Cipher(const Cipher&) = delete;
+  Cipher& operator=(const Cipher&) = delete;
+};
+
 CpkSource::CpkSource(const std::filesystem::path& path)
     : input_(path, std::ios::binary | std::ios::ate) {
   if (!input_ || input_.tellg() < 16)
     throw std::runtime_error("Missing or truncated CPK");
   length_ = static_cast<uint64_t>(input_.tellg());
-#ifdef _WIN32
-  CheckStatus(BCryptOpenAlgorithmProvider(&algorithm_, BCRYPT_AES_ALGORITHM,
-                                          nullptr, 0));
-  try {
-    wchar_t mode[] = BCRYPT_CHAIN_MODE_CBC;
-    CheckStatus(BCryptSetProperty(algorithm_, BCRYPT_CHAINING_MODE,
-                                  reinterpret_cast<PUCHAR>(mode), sizeof(mode),
-                                  0));
-    auto profile = kProfile;
-    CheckStatus(BCryptGenerateSymmetricKey(algorithm_, &key_, nullptr, 0,
-                                           profile.data(),
-                                           ULONG(profile.size()), 0));
-  } catch (...) {
-    BCryptCloseAlgorithmProvider(algorithm_, 0);
-    throw;
-  }
-#else
-  throw std::runtime_error("The CPK backend requires Windows CNG");
-#endif
+  const auto* info = mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CBC);
+  if (!info)
+    throw std::runtime_error("Missing CPK cipher support");
+  cipher_ = std::make_unique<Cipher>();
+  CheckStatus(mbedtls_cipher_setup(&cipher_->context, info));
+  // 上游首次设置时会延迟初始化进程共用的指令探测结果和查找表。
+  // 仅串行化挂载初始化，已打开的包仍可并行读取。
+  static std::mutex init;
+  std::lock_guard lock(init);
+  CheckStatus(mbedtls_cipher_setkey(&cipher_->context, kProfile.data(),
+                                    kProfile.size() * 8, MBEDTLS_DECRYPT));
 }
 
-CpkSource::~CpkSource() {
-#ifdef _WIN32
-  if (key_)
-    BCryptDestroyKey(key_);
-  if (algorithm_)
-    BCryptCloseAlgorithmProvider(algorithm_, 0);
-#endif
-}
+CpkSource::~CpkSource() = default;
 
 // 本组件不会猜测损坏的长度或从短读数据拼装部分结果。
 void CpkSource::ReadAt(uint64_t offset, void* bytes, std::size_t count) {
@@ -122,9 +114,10 @@ std::vector<std::uint8_t> CpkSource::Table(uint64_t offset,
 
 std::size_t CpkSource::Read(uint64_t start, uint64_t stored, uint64_t relative,
                             std::span<char> page) {
-#ifdef _WIN32
   const auto count = page.size();
-  if (!count || count > 0xffffffffu || start > length_ ||
+  if (!count || count > 0xffffffffu ||
+      count > std::numeric_limits<std::size_t>::max() - kBlock ||
+      start > length_ ||
       stored > length_ - start || relative > stored ||
       count > stored - relative || relative % kBlock || count % kBlock ||
       stored % kBlock)
@@ -134,18 +127,22 @@ std::size_t CpkSource::Read(uint64_t start, uint64_t stored, uint64_t relative,
   if (relative)
     ReadAt(start + relative - kBlock, state.data(), state.size());
   ReadAt(start + relative, page.data(), count);
-  auto* bytes = reinterpret_cast<PUCHAR>(page.data());
-  ULONG length = 0;
   const bool last = count == stored - relative;
-  CheckStatus(BCryptDecrypt(key_, bytes, ULONG(count), nullptr, state.data(),
-                            ULONG(state.size()), bytes, ULONG(count), &length,
-                            last ? BCRYPT_BLOCK_PADDING : 0));
+  auto& ctx = cipher_->context;
+  CheckStatus(mbedtls_cipher_set_padding_mode(
+      &ctx, last ? MBEDTLS_PADDING_PKCS7 : MBEDTLS_PADDING_NONE));
+  // 单次调用从本页的状态开始。库要求独立输出空间并额外预留一个块。
+  auto& output = cipher_->output;
+  output.resize(count + kBlock);
+  std::size_t length = 0;
+  CheckStatus(mbedtls_cipher_crypt(
+      &ctx, state.data(), state.size(),
+      reinterpret_cast<const unsigned char*>(page.data()), count, output.data(),
+      &length));
   if (length > count || (!last && length != count) ||
       (last && (length == count || count - length > kBlock)))
     throw std::runtime_error("Unexpected CPK stream length");
+  std::memcpy(page.data(), output.data(), length);
   return length;
-#else
-  throw std::runtime_error("The CPK backend requires Windows CNG");
-#endif
 }
 }  // namespace mml

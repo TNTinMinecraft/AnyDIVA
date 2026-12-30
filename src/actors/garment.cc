@@ -1,7 +1,6 @@
 #include "actors/garment.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <numbers>
 #include <sstream>
@@ -13,6 +12,7 @@
 
 #include "animation/motion_internal.h"
 #include "physics/physics_skin.h"
+#include "platform/number.h"
 
 namespace anydiva {
 namespace {
@@ -78,7 +78,7 @@ bool Compile(const std::string& text, Formula& program, Lookup lookup) {
     Term term{};
     if (kind == "n") {
       auto end = arg.data() + arg.size();
-      auto [p, ec] = std::from_chars(arg.data(), end, term.number);
+      auto [p, ec] = platform::FromChars(arg.data(), end, term.number);
       if (p != end || ec != std::errc() || !std::isfinite(term.number))
         return false;
       term.op = Op::kNumber;

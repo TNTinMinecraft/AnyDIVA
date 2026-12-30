@@ -234,6 +234,12 @@ std::string_view DscCommand::Meaning() const {
 // 先检查文件长度，再分配缓冲区。内存输入和文件输入共享 decode 的逐指令校验。
 DscScript DscScript::Load(const std::filesystem::path& path) {
   auto utf8 = path.filename().u8string();
+  return Decode(ReadBytes(path), std::string(utf8.begin(), utf8.end()));
+}
+
+std::vector<std::uint8_t> DscScript::ReadBytes(
+    const std::filesystem::path& path) {
+  auto utf8 = path.filename().u8string();
   std::string name(utf8.begin(), utf8.end());
   AssetInput in(path, std::ios::binary | std::ios::ate);
   if (!in)
@@ -245,7 +251,7 @@ DscScript DscScript::Load(const std::filesystem::path& path) {
   if (!in.read(reinterpret_cast<char*>(bytes.data()),
                static_cast<std::streamsize>(length)))
     throw std::runtime_error("Cannot read DSC: " + name);
-  return Decode(bytes, std::move(name));
+  return bytes;
 }
 
 // 先按小端读出原始字，再按头版本确定每条指令宽度。保留分支独立的音乐原点。

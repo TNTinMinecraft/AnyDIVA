@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "platform/number.h"
 #include "resources/asset_io.h"
 #include "resources/dsc.h"
 #include "resources/rom.h"
@@ -129,7 +130,7 @@ inline float Number(Text text) {
   float x;
   if (!text.empty()) {
     auto [last, ec] =
-        std::from_chars(text.data(), text.data() + text.size(), x);
+        platform::FromChars(text.data(), text.data() + text.size(), x);
     if (ec == std::errc{} && last == text.data() + text.size() &&
         std::isfinite(x))
       return x;

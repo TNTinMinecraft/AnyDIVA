@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.ps1 text eol=crlf
 shaders/material.bin.h linguist-generated=true -diff
+deps/cpk/cp932_table.inc linguist-generated=true

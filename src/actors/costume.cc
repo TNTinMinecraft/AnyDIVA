@@ -16,6 +16,7 @@
 
 #include "actors/costume_swaps.h"
 #include "actors/shirt.h"
+#include "platform/number.h"
 #include "resources/archive.h"
 #include "resources/asset_io.h"
 #include "resources/object_set.h"
@@ -243,7 +244,7 @@ float FaceDepth(Text text) {
     return 0;
   float depth{};
   const auto last = text.data() + text.size();
-  const auto [end, error] = std::from_chars(text.data(), last, depth);
+  const auto [end, error] = platform::FromChars(text.data(), last, depth);
   if (error != std::errc{} || end != last || !std::isfinite(depth) ||
       depth <= 0)
     return 0;

@@ -1,8 +1,8 @@
 #include "physics/solver_common.h"
 
-#include <charconv>
 #include <sstream>
 
+#include "platform/number.h"
 #include "resources/asset_io.h"
 #include "resources/rom.h"
 
@@ -56,7 +56,7 @@ float Parameters::Number(const std::string& key, float def, float lo,
     return def;
   const auto& text = it->second;
   float n;
-  auto result = std::from_chars(text.data(), text.data() + text.size(), n);
+  auto result = platform::FromChars(text.data(), text.data() + text.size(), n);
   return result.ec == std::errc{} && std::isfinite(n) ? std::clamp(n, lo, hi)
                                                       : def;
 }

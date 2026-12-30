@@ -7,24 +7,18 @@
 #include <iomanip>
 #include <iostream>
 #include <locale>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 
 #include "effects/effects.h"
 #include "gameplay/rhythm.h"
+#include "platform/sha256.h"
+#include "resources/asset_io.h"
+#include "resources/dsc.h"
 #include "resources/rom.h"
 #include "scene/scene.h"
 #include "sprites/titles.h"
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <wincrypt.h>
-#endif
-
-#include "resources/asset_io.h"
 
 namespace anydiva {
 namespace {
@@ -100,41 +94,7 @@ Table Reference(const fs::path& file, int columns) {
   return table;
 }
 
-#ifdef _WIN32
-// 使用系统接口分别校验原始字节和解码命令流，后者还能发现参数宽度变化。
-string Sha256(string_view data) {
-  struct Context {
-    HCRYPTPROV provider{};
-    HCRYPTHASH hash{};
-
-    ~Context() {
-      if (hash)
-        CryptDestroyHash(hash);
-      if (provider)
-        CryptReleaseContext(provider, 0);
-    }
-  } ctx;
-
-  BYTE bytes[32];
-  DWORD length = sizeof bytes;
-  Require(
-      CryptAcquireContextW(&ctx.provider, nullptr, nullptr, PROV_RSA_AES,
-                           CRYPT_VERIFYCONTEXT) &&
-          CryptCreateHash(ctx.provider, CALG_SHA_256, 0, 0, &ctx.hash) &&
-          CryptHashData(ctx.hash, reinterpret_cast<const BYTE*>(data.data()),
-                        static_cast<DWORD>(data.size()), 0) &&
-          CryptGetHashParam(ctx.hash, HP_HASHVAL, bytes, &length, 0) &&
-          length == sizeof bytes,
-      "System SHA-256 failed");
-  constexpr char hex[] = "0123456789abcdef";
-  string result;
-  for (auto b : bytes) {
-    result += hex[b >> 4];
-    result += hex[b & 15];
-  }
-  return result;
-}
-
+// 用与 scripts.csv 相同的紧凑 JSON 编码事件。保留空时间戳和有符号参数。
 string EventDigest(const DscScript& script) {
   string json = "[";
   json.reserve(script.commands.size() * 40);
@@ -166,9 +126,8 @@ string EventDigest(const DscScript& script) {
     json += ']';
   }
   json += ']';
-  return Sha256(json);
+  return Sha256::Digest(json);
 }
-#endif
 
 // 分别核对事件前一个时间单位和事件当下的游标，覆盖同帧多指令及分支边界。
 void VerifyCursor(const DscScript& script, int branch) {
@@ -197,7 +156,7 @@ struct ScriptStats {
       groups{};
   string file_hash, event_hash;
 
-  void Scan(const DscScript& script, const fs::path& file) {
+  void Scan(const DscScript& script, std::span<const std::uint8_t> bytes) {
     count = static_cast<int>(script.commands.size());
     bool in_group = false;
     for (const auto& c : script.commands) {
@@ -225,18 +184,9 @@ struct ScriptStats {
           break;
       }
     }
-#ifdef _WIN32
-    AssetInput input(file, std::ios::binary | std::ios::ate);
-    auto length = input.tellg();
-    Require(length >= 4 && length <= 0x2bf20, "DSC size changed");
-    string bytes(static_cast<std::size_t>(length), '\0');
-    Require(bool(input.seekg(0).read(bytes.data(), length)),
-            "Short read hashing DSC");
-    file_hash = Sha256(bytes);
+    file_hash = Sha256::Digest(
+        {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
     event_hash = EventDigest(script);
-#else
-    (void)file;
-#endif
   }
 
   void Verify(const Row& ref) const {
@@ -245,10 +195,8 @@ struct ScriptStats {
                 success == std::stoi(ref[14]) && fields == std::stoi(ref[15]) &&
                 targets == std::stoi(ref[16]),
             "Command counts differ from scripts.csv");
-    if (!file_hash.empty()) {
-      Require(file_hash == ref[21], "DSC SHA-256 differs");
-      Require(event_hash == ref[22], "Decoded events SHA-256 differs");
-    }
+    Require(file_hash == ref[21], "DSC SHA-256 differs");
+    Require(event_hash == ref[22], "Decoded events SHA-256 differs");
   }
 
   void Write(std::ostream& out) const {
@@ -436,11 +384,12 @@ int ScriptAudit(const Rom& rom, const fs::path& dir, bool rhythm, int pv,
     auto name = Utf8(file.filename());
     auto ref = refs.extract(name);
     try {
-      auto script = DscScript::Load(file);
+      const auto bytes = DscScript::ReadBytes(file);
+      auto script = DscScript::Decode(bytes, name);
       if (compare)
         Require(ref && ref.mapped().size() == 1,
                 "Missing or duplicate reference row");
-      string status = compare ? "match" : "unavailable";
+      const auto* status = compare ? "match" : "unavailable";
       std::ostringstream row;
       row.imbue(std::locale::classic());
       if (rhythm) {
@@ -469,18 +418,15 @@ int ScriptAudit(const Rom& rom, const fs::path& dir, bool rhythm, int pv,
         stats.Write(row);
       } else {
         ScriptStats stats;
-        stats.Scan(script, file);
+        stats.Scan(script, bytes);
         for (int b : {1, 2}) {
           VerifyCursor(script, b);
           auto tl = ChartTimeline::Project(script, b);
           Require(tl.routed.size() == script.commands.size(),
                   "Incomplete projected timeline");
         }
-        if (compare) {
+        if (compare)
           stats.Verify(ref.mapped().front());
-          if (stats.file_hash.empty())
-            status = "counts match";
-        }
         events += stats.count;
         targets += stats.targets;
         groups += stats.groups;

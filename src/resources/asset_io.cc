@@ -10,10 +10,7 @@
 #include <unordered_map>
 #include <utility>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
+#include "platform/resource_path.h"
 #include "resources/cpk_reader.h"
 #include "resources/loose_locale.h"
 #include "resources/mod_lyrics.h"
@@ -66,17 +63,10 @@ bool SkipPs4Sound(std::string_view logical, std::string_view relative_root) {
           logical.find("_ps4") != logical.npos);
 }
 
-// Windows 联接点也可能跳出 include，不能只检查 symlink_status。
+// 资源枚举仅接纳已存在、可检查且没有重定向的路径。
 bool Plain(const Path& path) {
-#ifdef _WIN32
-  auto flags = GetFileAttributesW(path.c_str());
-  return flags != INVALID_FILE_ATTRIBUTES &&
-         !(flags & FILE_ATTRIBUTE_REPARSE_POINT);
-#else
-  std::error_code ec;
-  auto state = fs::symlink_status(path, ec);
-  return !ec && fs::exists(state) && !fs::is_symlink(state);
-#endif
+  return platform::InspectResourcePath(path) ==
+         platform::ResourcePathState::kPlain;
 }
 
 bool Regular(const Path& path, std::error_code& ec) {

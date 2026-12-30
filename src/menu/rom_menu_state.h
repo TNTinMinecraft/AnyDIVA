@@ -4,6 +4,7 @@
 #include <array>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@
 #include "menu/rom_menu_art.h"
 #include "menu/shirt_editor.h"
 #include "menu/timing_adjust.h"
+#include "pipeline/pipeline.h"
 
 namespace anydiva {
 
@@ -67,12 +69,41 @@ class RomMenu::State {
   void OptionEffect(OptionMenu::Action action);
   bool ApplyOptions(const OptionValues& values);
   bool OptionPointer(float x, float y, float wheel, bool left);
+  void OpenExtendedOptions();
+  void ExtendedKey(SDL_Keycode key);
+  bool ExtendedPointer(float x, float y, float wheel, bool left);
+  std::string ExtendedValue(int row) const;
   void DrawOptions(MenuOverlay& ui, float elapsed);
+  void DrawExtendedOptions(AnimationBook& book, MenuOverlay& ui, float elapsed);
   void DrawOptionDialog(AnimationBook& book, MenuOverlay& ui);
   std::array<LayoutAnchor, 6> option_boxes_{};
   std::array<LayoutAnchor, 6> option_values_{};
   std::array<LayoutAnchor, 2> option_answers_{};
   bool option_assets_ = true;
+  // The original options archive also hosts the extended settings page. Keep
+  // this state in RomMenu so opening it never falls back to an ImGui modal.
+  bool extended_options_{};
+  int extended_row_{};
+  Page extended_origin_ = Page::kOptions;
+  PipelineSettings extended_quality_{};
+  int extended_msaa_{};
+  struct ExtendedSnapshot {
+    PipelineSettings quality;
+    int msaa{};
+    bool toon{};
+    int play_mode{};
+    int branch{};
+    bool auto_branch{};
+    bool lyrics{};
+    bool hit_sounds{};
+    int offset{};
+    int theme{};
+    bool auto_preview{};
+    float bgm_volume{}, se_volume{}, button_volume{}, stage_volume{};
+    std::string language;
+    bool dlc{};
+  };
+  std::optional<ExtendedSnapshot> extended_snapshot_;
 
   // 导航与命令。鼠标命中和键盘都从这里改变歌曲、焦点、播放模式和歌单。
   void GoToPage(Page target);

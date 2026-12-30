@@ -47,6 +47,8 @@ class DscScript {
 
   /// 从文件读取并解码脚本，拒绝超限或截断的输入。
   static DscScript Load(const std::filesystem::path& path);
+  /// 读取并校验文件长度。审计使用同一个缓冲区计算原始摘要和解码事件。
+  static std::vector<std::uint8_t> ReadBytes(const std::filesystem::path& path);
   /// 按版本解析小端指令流，校验指令宽度和 END 边界，建立单调派发索引。
   static DscScript Decode(std::span<const std::uint8_t> bytes,
                           std::string name = "DSC");

@@ -39,6 +39,8 @@ class RomMenu {
   std::string_view Language() const;
   /// 将逻辑按键交给当前页面，弹窗和全局快捷键由曲库优先处理。
   void Key(SDL_Keycode key);
+  /// 打开原版资源承载的扩展设置页，不创建 ImGui 弹窗。
+  void OpenOptions();
   /// 退出或切换菜单前拒绝未确认的设备预览，避免临时设置泄漏到下一页。
   void CancelOptionPreview();
   /// 在 1920×1080 设计画布上处理共享鼠标操作，已消费或位于画布外时返回 true。

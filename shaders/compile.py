@@ -93,10 +93,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shaderc", type=Path)
     parser.add_argument("include", type=Path, nargs="?",
-                        default=ROOT.parent / "deps/engine/bgfx/src")
+                        help="bgfx/src directory used to build shaderc")
     parser.add_argument("--output", type=Path, default=ROOT / "material.bin.h",
                         help="Header path. Use the build directory for concurrent builds.")
     args = parser.parse_args()
+    if args.include is None:
+        tool_dir = args.shaderc.resolve().parent
+        candidates = (tool_dir / "_deps/bgfx-src/src", tool_dir.parent / "_deps/bgfx-src/src",
+                      ROOT.parent / "deps/engine/bgfx/src")
+        args.include = next((path for path in candidates if (path / "bgfx_shader.sh").is_file()), None)
+        if args.include is None:
+            parser.error("Pass the path to bgfx/src after the shaderc executable.")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as folder:
         compile_shaders(args.shaderc, args.include, Path(folder), args.output)

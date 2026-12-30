@@ -8,13 +8,13 @@
 #include <stdexcept>
 #include <utility>
 
-#include <SDL_syswm.h>
 #include <bgfx/embedded_shader.h>
 #include <bx/math.h>
 #include <imgui_impl_sdl2.h>
 
 #include "material.bin.h"
 #include "pipeline/pipeline.h"
+#include "platform/native_window.h"
 #include "resources/rom.h"
 #include "scene/view_camera.h"
 #include "sprites/sprites_canvas.h"
@@ -44,28 +44,6 @@ constexpr auto kSceneMultiply = BGFX_STATE_BLEND_FUNC_SEPARATE(
 constexpr uint64_t kColor = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
 constexpr uint32_t kResetFlags = BGFX_RESET_VSYNC | BGFX_RESET_MAXANISOTROPY;
 constexpr uint32_t kClamp = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
-
-// 只有 auto 允许 bgfx 回退。指定 API 不可用时由初始化路径报告错误，防止把别的后端当成实测结果。
-bgfx::RendererType::Enum RendererType(const std::string& name) {
-  using R = bgfx::RendererType;
-  if (name == "auto")
-    return R::Count;
-  if (name == "d3d11")
-    return R::Direct3D11;
-  if (name == "d3d12")
-    return R::Direct3D12;
-  if (name == "vulkan")
-    return R::Vulkan;
-  if (name == "opengl")
-    return R::OpenGL;
-  if (name == "gles")
-    return R::OpenGLES;
-  if (name == "metal")
-    return R::Metal;
-  if (name == "noop")
-    return R::Noop;
-  throw std::invalid_argument("Unknown bgfx backend: " + name);
-}
 
 // 统一二维图层的左上角原点和像素坐标。顺序提交保证遮罩及透明图块遵循原始层级。
 void Ortho(uint16_t view, int w, int h) {
@@ -217,7 +195,6 @@ Renderer::Renderer(const std::string& backend, bool hidden,
   SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0)
     throw std::runtime_error(SDL_GetError());
-  auto type = RendererType(backend);
   window_ = state_->window = SDL_CreateWindow(
       "AnyDIVA", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
       SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN));
@@ -225,32 +202,15 @@ Renderer::Renderer(const std::string& backend, bool hidden,
     throw std::runtime_error(SDL_GetError());
   SDL_SetWindowMinimumSize(window_, 920, 560);
   SDL_GetWindowSize(window_, &w_, &h_);
-  SDL_SysWMinfo info{};
-  SDL_VERSION(&info.version);
-  if (!SDL_GetWindowWMInfo(window_, &info))
-    throw std::runtime_error(SDL_GetError());
   bgfx::Init init;
+  platform::ConfigureNativeWindow(window_, backend, init);
   init.callback = state_.get();
-  init.type = type;
-#ifdef _WIN32
-  init.swapChain.nwh = info.info.win.window;
-#elif defined(__APPLE__)
-  init.swapChain.nwh = info.info.cocoa.window;
-#elif defined(SDL_VIDEO_DRIVER_X11)
-  if (info.subsystem != SDL_SYSWM_X11)
-    throw std::runtime_error("Set SDL_VIDEODRIVER=x11");
-  init.swapChain.nwh = reinterpret_cast<void*>(info.info.x11.window);
-  init.swapChain.ndt = info.info.x11.display;
-#else
-  throw std::runtime_error("No supported native window handle");
-#endif
   init.swapChain.width = w_;
   init.swapChain.height = h_;
   init.reset = kResetFlags;
   init.swapChain.flags |= msaa == 4   ? BGFX_SWAP_CHAIN_MSAA_X4
                           : msaa == 2 ? BGFX_SWAP_CHAIN_MSAA_X2
                                       : 0;
-  init.fallback = type == bgfx::RendererType::Count;
   state_->chain = init.swapChain;
   if (!bgfx::init(init))
     throw std::runtime_error("Cannot initialize bgfx " + backend);
@@ -258,7 +218,7 @@ Renderer::Renderer(const std::string& backend, bool hidden,
   auto actual = bgfx::getRendererType();
   std::cout << "AnyDIVA / " << this->Backend() << " / " << w_ << "x" << h_
             << std::endl;
-  if (type != bgfx::RendererType::Count && type != actual)
+  if (init.type != bgfx::RendererType::Count && init.type != actual)
     throw std::runtime_error("Requested backend unavailable: " + backend);
   program_ = MakeProgram("vs_material", "fs_material");
   sprite_program_ = MakeProgram("vs_material", "fs_aet");

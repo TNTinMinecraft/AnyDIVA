@@ -19,6 +19,7 @@
 #include "physics/osage_motion.h"
 #include "physics/osage_profiles.h"
 #include "physics/solver_force.h"
+#include "platform/number.h"
 #include "resources/dsc.h"
 #include "resources/rom.h"
 
@@ -96,7 +97,7 @@ template <typename T>
 T Number(std::string_view text) {
   T value{};
   const char* end = text.data() + text.size();
-  auto [pos, error] = std::from_chars(text.data(), end, value);
+  auto [pos, error] = anydiva::platform::FromChars(text.data(), end, value);
   Check(error == std::errc{} && pos == end, "Invalid reference number");
   return value;
 }

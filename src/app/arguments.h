@@ -26,9 +26,10 @@ struct Launch {
   /// 只应用没有在命令行指定的字段，保留用户显式指定的零值和默认值。
   void ApplyPreferences(std::shared_ptr<Preferences> prefs);
 
-  /// argv 包含程序名，路径和文本按 UTF-8 解释。错误在任何 ROM 读取之前报告。
+  /// argv 包含程序名，路径和文本按 UTF-8 解释。宿主可传入应用私有目录的绝对路径。
   static Launch Parse(std::span<const std::string> argv,
-                      const std::filesystem::path& home);
+                      const std::filesystem::path& home,
+                      const std::filesystem::path& data_dir = {});
 
  private:
   // --aa 与 --scale 的未指定值已有 -1，其余选项需要独立区分显式输入。

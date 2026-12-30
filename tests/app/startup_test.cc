@@ -210,6 +210,16 @@ static void StageRecovery(Rom rom, const fs::path& temp) {
 
 // 基础路径检查只依赖临时文件；提供 ROM 时另跑真实归档加载与切场测试。
 int main(int argc, char** argv) try {
+#ifdef ANYDIVA_TEST_NO_PICKER
+  try {
+    ChooseRomDirectory();
+    throw std::logic_error("Unsupported picker treated as a cancelled dialog");
+  } catch (const std::runtime_error& error) {
+    const std::string text = error.what();
+    if (text.find("--rom") == text.npos || text.find("--cpk") == text.npos)
+      throw;
+  }
+#endif
   const auto root =
       fs::temp_directory_path() /
       ("anydiva-startup-" +
@@ -228,6 +238,9 @@ int main(int argc, char** argv) try {
   } cleanup{root};
 
   IsolateSearchPaths(root);
+  const auto separate = InspectStartup(root, {}, root / "private");
+  if (separate.Valid() || separate.Summary().find("private") == std::string::npos)
+    throw std::runtime_error("Missing ROM diagnostic lost the data directory");
   LocalMods(root);
   fs::create_directory(root / "rom");
   std::ofstream(root / "rom" / "pv_db.txt") << "pv_001.song_name=Local\n";
@@ -239,6 +252,18 @@ int main(int argc, char** argv) try {
   const auto local_rom = OpenLibrary(local);
   if (!local_rom.Find(1) || local_rom.Find(4))
     throw std::runtime_error("Mounted an unrelated library");
+  local.data_dir = root / "rom" / "private";
+  try {
+    (void)OpenLibrary(local);
+    throw std::logic_error("Data directory inside mounted ROM accepted");
+  } catch (const std::invalid_argument& error) {
+    const std::string_view message = error.what();
+    if (message.find("--data-dir") == message.npos || fs::exists(local.data_dir))
+      throw;
+  }
+  local.data_dir = root / "private";
+  if (!OpenLibrary(local).Find(1) || fs::exists(local.data_dir))
+    throw std::runtime_error("Opening a ROM touched its sibling data directory");
 
   const auto nested = root / u8"已解包の音楽🎵";
   fs::create_directories(nested / "rom");

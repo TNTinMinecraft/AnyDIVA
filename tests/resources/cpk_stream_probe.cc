@@ -17,22 +17,15 @@
 #include <string_view>
 #include <vector>
 
+#include "platform/platform.h"
+#include "platform/sha256.h"
 #include "resources/cpk_reader.h"
-
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-
-// bcrypt.h 依赖 Windows SDK 已定义的句柄类型。
-#include <bcrypt.h>
 
 namespace {
 namespace fs = std::filesystem;
 using anydiva::CpkReader;
+using anydiva::Sha256;
+using anydiva::platform::Utf8Path;
 using std::string;
 using std::string_view;
 using std::uint64_t;
@@ -41,51 +34,6 @@ void Require(bool ok, const char* message) {
   if (!ok)
     throw std::runtime_error(message);
 }
-
-// 对每条成员流创建独立摘要上下文。Windows CNG 负责算法和工作区分配。
-class Sha256 {
- public:
-  Sha256() {
-    Require(BCryptOpenAlgorithmProvider(&algorithm_, BCRYPT_SHA256_ALGORITHM,
-                                        nullptr, 0) >= 0,
-            "BCryptOpenAlgorithmProvider failed");
-    if (BCryptCreateHash(algorithm_, &hash_, nullptr, 0, nullptr, 0, 0) < 0) {
-      BCryptCloseAlgorithmProvider(algorithm_, 0);
-      throw std::runtime_error("BCryptCreateHash failed");
-    }
-  }
-
-  Sha256(const Sha256&) = delete;
-  Sha256& operator=(const Sha256&) = delete;
-
-  ~Sha256() {
-    BCryptDestroyHash(hash_);
-    BCryptCloseAlgorithmProvider(algorithm_, 0);
-  }
-
-  void Append(char* data, std::size_t bytes) {
-    Require(BCryptHashData(hash_, reinterpret_cast<PUCHAR>(data),
-                           static_cast<ULONG>(bytes), 0) >= 0,
-            "BCryptHashData failed");
-  }
-
-  string Finish() {
-    std::array<unsigned char, 32> digest{};
-    Require(BCryptFinishHash(hash_, digest.data(), digest.size(), 0) >= 0,
-            "BCryptFinishHash failed");
-    constexpr char kHex[] = "0123456789abcdef";
-    string text;
-    for (unsigned b : digest) {
-      text += kHex[b >> 4];
-      text += kHex[b & 15];
-    }
-    return text;
-  }
-
- private:
-  BCRYPT_ALG_HANDLE algorithm_{};
-  BCRYPT_HASH_HANDLE hash_{};
-};
 
 struct Reference {
   uint64_t row;
@@ -324,7 +272,7 @@ void CheckPackage(const fs::path& game, const string& package,
   std::optional<char> first;
   const auto matched_before = totals.matched;
   {
-    CpkReader reader(game / package);
+    CpkReader reader(game / Utf8Path(package));
     std::map<string, string> members;
     for (const auto& name : reader.Names())
       if (!members.emplace(Physical(name), name).second)
@@ -378,7 +326,7 @@ void CheckPackage(const fs::path& game, const string& package,
       out << package << ',' << ref.row << ',' << named << ',' << ref.size << ','
           << size << ',' << result.bytes << ',' << ref.hash << ','
           << result.hash << ',' << result.seeks << ',' << result.seek_checked
-          << ',' << result.seek_ok << ',' << ok << '\n';
+          << ',' << result.seek_ok << ',' << ok << "\r\n";
       ++totals.rows;
       totals.bytes += result.bytes;
       totals.seeks += result.seeks;
@@ -399,16 +347,21 @@ void CheckPackage(const fs::path& game, const string& package,
 
 int main(int argc, char** argv) {
   try {
-    Require(argc == 4, "cpk_stream_probe gameRoot entries.csv new_report.csv");
-    const auto packages = Load(argv[2]);
-    Require(!fs::exists(argv[3]), "report file already exists");
-    std::ofstream out(argv[3]);
+    const auto args = anydiva::platform::CommandLineUtf8(argc, argv);
+    Require(args.size() == 4,
+            "cpk_stream_probe gameRoot entries.csv new_report.csv");
+    const auto game = Utf8Path(args[1]);
+    const auto packages = Load(Utf8Path(args[2]));
+    const auto report = Utf8Path(args[3]);
+    Require(!fs::exists(report), "report file already exists");
+    // 与既有 Windows 报告逐字节兼容，统一显式写入 CRLF。
+    std::ofstream out(report, std::ios::binary);
     Require(bool(out), "cannot create report");
     out << "package,toc_row,name_match,expected_bytes,reported_size,read_bytes,"
-           "expected_sha256,read_sha256,seeks,seek_checked,seek_ok,match\n";
+           "expected_sha256,read_sha256,seeks,seek_checked,seek_ok,match\r\n";
     Totals totals;
     for (const auto& [package, refs] : packages)
-      CheckPackage(argv[1], package, refs, out, totals);
+      CheckPackage(game, package, refs, out, totals);
     std::cout << "members=" << totals.rows << " matches=" << totals.matched
               << " bytes=" << totals.bytes << " seeks=" << totals.seeks
               << " extra=" << totals.extra << " duplicates=" << totals.duplicate

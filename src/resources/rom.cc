@@ -11,19 +11,12 @@
 #include <stdexcept>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 #if ANYDIVA_HAS_ZLIB
 #include <zlib.h>
 #endif
 
+#include "platform/number.h"
+#include "platform/resource_path.h"
 #include "resources/asset_io.h"
 #include "resources/edit_effect.h"
 #include "resources/song_availability.h"
@@ -79,7 +72,7 @@ std::optional<T> Number(string_view value) {
     return {};
   T result;
   const auto end = value.data() + value.size();
-  const auto parsed = std::from_chars(value.data(), end, result);
+  const auto parsed = platform::FromChars(value.data(), end, result);
   if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(result))
     return {};
   return result;
@@ -118,19 +111,10 @@ bool ValidLeaf(string_view leaf) {
 }
 
 void RejectLink(const fs::path& path) {
-#ifdef _WIN32
-  auto flags = GetFileAttributesW(path.c_str());
-  if (flags == INVALID_FILE_ATTRIBUTES) {
-    auto error = GetLastError();
-    if (error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND)
-      return;
+  const auto state = platform::InspectResourcePath(path);
+  if (state == platform::ResourcePathState::kInaccessible)
     throw runtime_error("Cannot access ROM path: " + Utf8(path));
-  }
-  bool redirect = (flags & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-#else
-  bool redirect = fs::is_symlink(fs::symlink_status(path));
-#endif
-  if (redirect)
+  if (state == platform::ResourcePathState::kRedirected)
     throw runtime_error("Redirected ROM path: " + Utf8(path));
 }
 

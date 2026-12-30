@@ -1,7 +1,6 @@
 #include "app/arguments.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cstdint>
 #include <fstream>
 #include <initializer_list>
@@ -10,6 +9,8 @@
 
 #include "app/preferences.h"
 #include "menu/menu_language.h"
+#include "platform/number.h"
+#include "platform/platform.h"
 
 namespace anydiva {
 namespace fs = std::filesystem;
@@ -20,7 +21,7 @@ template <class T>
 T Number(std::string_view value, T min, T max) {
   T x{};
   auto [ptr, error] =
-      std::from_chars(value.data(), value.data() + value.size(), x);
+      platform::FromChars(value.data(), value.data() + value.size(), x);
   if (error != std::errc{} || ptr != value.data() + value.size() ||
       !(x >= min && x <= max))
     throw std::invalid_argument("Invalid number: " + std::string(value));
@@ -247,13 +248,14 @@ bool DesktopCheck(std::string_view action) {
          action == "--check-live" || action == "--check-reload";
 }
 
-Launch Launch::Parse(std::span<const std::string> argv, const fs::path& home) {
+Launch Launch::Parse(std::span<const std::string> argv, const fs::path& home,
+                     const fs::path& data_dir) {
   Launch launch;
   auto& o = launch.options;
   bool explicit_capture_fps = false;
   bool explicit_start = false;
   o.home = home;
-  o.output = home / "checks";
+  o.data_dir = data_dir;
   for (size_t i = 1; i < argv.size(); ++i) {
     const auto& key = argv[i];
     const Argument arg(argv, i);
@@ -294,6 +296,8 @@ Launch Launch::Parse(std::span<const std::string> argv, const fs::path& home) {
       o.assets.language = o.menu_language == "ja" ? "base" : o.menu_language;
     } else if (key == "--choose-rom")
       launch.choose_rom = true;
+    else if (key == "--data-dir")
+      o.data_dir = fs::absolute(arg.Path());
     else if (key == "--output")
       o.output = fs::absolute(arg.Path());
     else if (key == "--font")
@@ -407,6 +411,9 @@ Launch Launch::Parse(std::span<const std::string> argv, const fs::path& home) {
     throw std::invalid_argument("Use --choose-rom alone in interactive mode");
   if (DesktopCheck(o.action))
     o.mode = Mode::kLibrary;
+  o.data_dir = platform::DataDirectory(home, o.data_dir);
+  if (o.output.empty())
+    o.output = o.data_dir / "checks";
   return launch;
 }
 
@@ -415,7 +422,7 @@ void Launch::ApplyPreferences(std::shared_ptr<Preferences> prefs) {
     return;
   auto& o = options;
   const auto& p = *prefs;
-  // 命令行路径沿用调用方的工作目录，文件内路径始终相对于 EXE。
+  // 命令行路径沿用调用方的工作目录，偏好中的资源路径始终相对于安装目录。
   const auto configured = [&](const fs::path& path) {
     if (path.empty() || path.is_absolute())
       return path;
@@ -467,7 +474,8 @@ void ValidateOutput(const fs::path& output, const fs::path& rom,
     return;
   while (!folder.empty()) {
     if (folder == root || (fs::exists(folder) && fs::equivalent(folder, root)))
-      throw std::invalid_argument("Choose an output path outside the ROM");
+      throw std::invalid_argument(
+          "Choose a directory outside the ROM (--data-dir or --output)");
     const auto parent = folder.parent_path();
     if (parent == folder)
       break;
@@ -482,8 +490,9 @@ void PrintUsage(std::ostream& output, bool version_only) {
   output << R"(  --help | --version
   --rom PATH                 Loose ROM, game directory or diva_main.cpk
   --cpk PATH                 Alias of --rom for the installed game
-  Default source             preferences.json romPath, then beside AnyDIVA.exe
+  Default source             preferences.json romPath, then the installation directory
                              (diva_main.cpk or rom/pv_db.txt)
+  --data-dir PATH            Preferences, scores, shirts, logs and default checks
   --where rom/FILE           Print winning file, size and append sources
   --mods DIR | --no-mods     Override data mod directory or disable mods
   --lang CODE                ja (base), cn, tw, en, kr, fr, it, ge, sp

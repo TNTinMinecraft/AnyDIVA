@@ -16,7 +16,7 @@ namespace fs = std::filesystem;
 Launch Parse(std::initializer_list<std::string> args) {
   std::vector<std::string> argv{"AnyDIVA"};
   argv.insert(argv.end(), args);
-  return Launch::Parse(argv, fs::current_path());
+  return Launch::Parse(argv, fs::current_path(), fs::current_path());
 }
 
 // Release 构建也要报告失败，不能依赖被 NDEBUG 关闭的 assert。
@@ -34,6 +34,35 @@ void Rejects(F&& attempt) {
     return;
   }
   throw std::runtime_error("Expected argument rejection");
+}
+
+void StoragePaths() {
+  const auto home = fs::current_path() / "installation";
+  const auto files = fs::current_path() / u8"私有存储";
+  auto launch = Launch::Parse(std::vector<std::string>{"AnyDIVA"}, home, files);
+  auto prefs = std::make_shared<Preferences>();
+  prefs->rom_path = "rom";
+  prefs->mods_path = "mods";
+  launch.ApplyPreferences(prefs);
+  const auto& options = launch.options;
+  Require(options.home == home && options.DataDirectory() == files &&
+              options.rom == home / "rom" && options.assets.mods_dir == home / "mods" &&
+              options.output == files / "checks",
+          "Data directory changed the resource base");
+  const auto explicit_path = Parse({"--data-dir", "自定义 目录", "--audit-dsc"});
+  const auto data = fs::current_path() / u8"自定义 目录";
+  Require(explicit_path.options.DataDirectory() == data &&
+              explicit_path.options.output == data / "checks",
+          "Failed to resolve data directory");
+  for (const auto& parsed : {Parse({"--output", "report", "--data-dir", "user"}),
+                             Parse({"--data-dir", "user", "--output", "report"})})
+    Require(parsed.options.output == fs::current_path() / "report",
+            "Output option order changed the report path");
+  Rejects([] { Parse({"--data-dir", ""}); });
+  Rejects([] { Parse({"--data-dir", "--no-mods"}); });
+  Rejects([&] {
+    Launch::Parse(std::vector<std::string>{"AnyDIVA"}, home, "relative");
+  });
 }
 
 // 原始运行时记录首拍可带非零倍率，且不保证相邻脚本秒差正好等于 M/60。
@@ -307,6 +336,7 @@ void Invalid() {
 // 用与发行程序相同的 C++ 参数入口跑独立单元测试。
 int main() {
   try {
+    StoragePaths();
     MeasuredClock();
     TestPreferences();
     Actions();

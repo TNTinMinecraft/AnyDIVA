@@ -1,8 +1,8 @@
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -11,22 +11,14 @@
 #include <string_view>
 #include <vector>
 
+#include "platform/platform.h"
+#include "platform/sha256.h"
 #include "resources/asset_io.h"
 #include "resources/mod_plan.h"
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-
-// bcrypt.h 使用 Windows SDK 中的句柄类型。
-#include <bcrypt.h>
-
 namespace {
 namespace fs = std::filesystem;
+using anydiva::platform::Utf8Path;
 using std::string;
 using std::string_view;
 
@@ -35,11 +27,19 @@ void Require(bool ok, const char* what) {
     throw std::runtime_error(what);
 }
 
-// 两份原版路径清单均为单行无引号的 ASCII 列，允许 UTF-8 表头标记。
+// 两份清单均为单行无引号的列。兼容 CRLF 和 LF，保留字段内的空格。
+bool ReadLine(std::istream& input, string& line) {
+  if (!std::getline(input, line))
+    return false;
+  if (line.ends_with('\r'))
+    line.pop_back();
+  return true;
+}
+
 std::ifstream OpenCsv(const fs::path& file, string_view header) {
-  std::ifstream input(file);
+  std::ifstream input(file, std::ios::binary);
   string line;
-  Require(bool(std::getline(input, line)), "Cannot read CSV header");
+  Require(ReadLine(input, line), "Cannot read CSV header");
   if (line.starts_with("\xef\xbb\xbf"))
     line.erase(0, 3);
   Require(line == header, "Unexpected path reference format");
@@ -51,7 +51,7 @@ std::vector<string> LogicalNames(const fs::path& file) {
   auto input = OpenCsv(file, "logical,layer,package,physical,sha256");
   std::set<string> seen;
   std::vector<string> names;
-  for (string line; std::getline(input, line);) {
+  for (string line; ReadLine(input, line);) {
     const auto sep = line.find(',');
     const auto name = line.substr(0, sep);
     Require(sep != line.npos &&
@@ -64,36 +64,6 @@ std::vector<string> LogicalNames(const fs::path& file) {
   }
   Require(input.eof() && !names.empty(), "Empty or unreadable inventory");
   return names;
-}
-
-// 一组摘要只包含逻辑名和包内相对名，绝不读取或导出资源内容。
-string Digest(string& data) {
-  Require(data.size() <= std::numeric_limits<ULONG>::max(),
-          "Routing result too large");
-  std::array<UCHAR, 32> digest{};
-  BCRYPT_ALG_HANDLE alg{};
-  Require(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr,
-                                      0) >= 0,
-          "Cannot open SHA-256 provider");
-  BCRYPT_HASH_HANDLE context{};
-  auto status = BCryptCreateHash(alg, &context, nullptr, 0, nullptr, 0, 0);
-  if (status >= 0) {
-    status = BCryptHashData(context, reinterpret_cast<PUCHAR>(data.data()),
-                            static_cast<ULONG>(data.size()), 0);
-    if (status >= 0)
-      status = BCryptFinishHash(context, digest.data(),
-                                static_cast<ULONG>(digest.size()), 0);
-    BCryptDestroyHash(context);
-  }
-  BCryptCloseAlgorithmProvider(alg, 0);
-  Require(status >= 0, "Cannot calculate routing digest");
-  constexpr char digits[] = "0123456789abcdef";
-  string result;
-  for (const auto b : digest) {
-    result += digits[b >> 4];
-    result += digits[b & 15];
-  }
-  return result;
 }
 
 // 当前测试强制关闭模组，不接受意外命中普通磁盘文件。
@@ -134,7 +104,7 @@ bool Verify(const fs::path& game, const std::vector<string>& names,
   std::size_t hits = 0;
   string data;
   for (const auto& name : names) {
-    const auto physical = Physical(root.parent_path() / name);
+    const auto physical = Physical(root.parent_path() / Utf8Path(name));
     hits += !physical.empty();
     for (char c : name)
       data += c >= 'A' && c <= 'Z' ? static_cast<char>(c + 'a' - 'A') : c;
@@ -142,11 +112,11 @@ bool Verify(const fs::path& game, const std::vector<string>& names,
     data += physical;
     data += '\n';
   }
-  const auto digest = Digest(data);
+  const auto digest = anydiva::Sha256::Digest(data);
   const auto lang = options.language == "base" ? "jp" : options.language;
   const Title title{Physical(root / "2d/aet_nswgam_adv.bin"),
                     Physical(root / "2d/spr_nswgam_adv.farc"),
-                    Physical(root / "lang2" / lang / "str_array.bin")};
+                    Physical(root / "lang2" / Utf8Path(lang) / "str_array.bin")};
   const auto prior = titles.try_emplace(options.language, title).first;
   const bool match = prior->second == title && !title[0].empty() &&
                      !title[1].empty() && !title[2].empty() &&
@@ -158,7 +128,8 @@ bool Verify(const fs::path& game, const std::vector<string>& names,
   out << options.language << ',' << options.dlc << ',' << hits << ','
       << names.size() - hits << ',' << mount->DlcCount() << ','
       << mount->InstalledDlcCount() << ',' << digest << ',' << row[6] << ','
-      << title[0] << ',' << title[1] << ',' << title[2] << ',' << match << '\n';
+      << title[0] << ',' << title[1] << ',' << title[2] << ',' << match
+      << "\r\n";
   if (!match)
     std::cerr << "Routing mismatch " << options.language
               << " dlc=" << options.dlc << '\n';
@@ -169,21 +140,25 @@ bool Verify(const fs::path& game, const std::vector<string>& names,
 // 参数依次为四包游戏根、原版清单、逆向路径基准和新建的 CSV 报告。
 int main(int argc, char** argv) {
   try {
-    Require(argc == 5,
+    const auto args = anydiva::platform::CommandLineUtf8(argc, argv);
+    Require(args.size() == 5,
             "cpk_routing_probe game inventory.csv routing.csv new_report.csv");
-    const auto names = LogicalNames(argv[2]);
+    const auto game = Utf8Path(args[1]);
+    const auto names = LogicalNames(Utf8Path(args[2]));
     auto input = OpenCsv(
-        argv[3],
+        Utf8Path(args[3]),
         "language,dlc,hits,multiple_matches,different_contents,misses,winners_sha256,root_order");
-    Require(!fs::exists(argv[4]), "Choose a new report path");
-    std::ofstream out(argv[4]);
+    const auto report = Utf8Path(args[4]);
+    Require(!fs::exists(report), "Choose a new report path");
+    // 报告与既有 Windows 文件一样使用 CRLF，路由摘要仍按 LF 拼接。
+    std::ofstream out(report, std::ios::binary);
     Require(bool(out), "Cannot create routing report");
     out << "language,dlc,hits,misses,loaded_dlc,installed_dlc,winners_sha256,"
-           "expected_sha256,title_aet,title_spr,strings,match\n";
+           "expected_sha256,title_aet,title_spr,strings,match\r\n";
     std::map<string, Title> titles;
     std::set<string> seen;
     int matched = 0;
-    for (string line; std::getline(input, line);) {
+    for (string line; ReadLine(input, line);) {
       std::istringstream fields(line);
       Row row;
       for (auto& value : row)
@@ -191,7 +166,7 @@ int main(int argc, char** argv) {
       Require(fields.eof() && (row[1] == "0" || row[1] == "1") &&
                   seen.insert(row[0] + "/" + row[1]).second,
               "Invalid or duplicate scenario");
-      matched += Verify(argv[1], names, row, titles, out);
+      matched += Verify(game, names, row, titles, out);
     }
     Require(input.eof() && out.flush(), "Incomplete CSV input or output");
     std::cout << "CPK routing " << matched << "/" << seen.size() << " ("

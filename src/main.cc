@@ -8,10 +8,7 @@
 #include "app/preferences.h"
 #include "app/startup.h"
 #include "debug/audit.h"
-#ifdef _WIN32
-#include <windows.h>
-#include <shellapi.h>
-#endif
+#include "platform/platform.h"
 
 namespace anydiva {
 namespace fs = std::filesystem;
@@ -47,16 +44,17 @@ bool SelectLibrary(Launch& request) {
 }
 
 // 只在显式 --choose-rom 时弹出目录选择器。其他路径错误交由顶层统一记录并返回。
-int Start(const std::vector<std::string>& args, const fs::path& home) {
-  // 自绘图案与偏好同目录。只在用户明确保存时写入，绝不修改 ROM。
-  SetShirtDirectory(home / "shirts");
-  auto request = Launch::Parse(args, home);
+int Start(Launch request, fs::path& log_dir) {
   if (request.help || request.version) {
     PrintUsage(std::cout, request.version);
     return 0;
   }
   auto& o = request.options;
-  const auto config = home / "preferences.json";
+  const auto& data = o.DataDirectory();
+  // 便携版在曲库缺失时也记录启动错误。其他目录先确认不会写进实际挂载的资源树。
+  if (data == o.home)
+    log_dir = data;
+  const auto config = data / "preferences.json";
   auto prefs = std::make_shared<Preferences>(
       Preferences::Load(config, !request.Interactive()));
   if (!prefs->error.empty())
@@ -68,6 +66,8 @@ int Start(const std::vector<std::string>& args, const fs::path& home) {
   // 若持久化这个内部路径，下次启动就会遗漏与 rom 同级的 config.toml 和 mods。
   const auto selected_root = o.rom;
   auto library = OpenLibrary(o, request.explicit_rom);
+  log_dir = data;
+  SetShirtDirectory(data / "shirts");
   // 未指定路径时保持相对配置或空值，移动便携目录后仍然有效。
   if (o.prefs && request.explicit_rom)
     o.prefs->rom_path = fs::absolute(selected_root).lexically_normal();
@@ -117,7 +117,9 @@ int Start(const std::vector<std::string>& args, const fs::path& home) {
     if (o.menu_language.empty())
       o.menu_language = o.assets.language == "base" ? "ja" : o.assets.language;
   }
-  ValidateOutput(o.output, library.source, home);
+  ValidateOutput(o.output, library.source, o.home);
+  if (request.Interactive())
+    fs::create_directories(data);
   if (o.check || o.trace_frames || !o.action.empty())
     fs::create_directories(o.output);
   if (!o.action.empty() && !DesktopCheck(o.action))
@@ -130,33 +132,20 @@ int Start(const std::vector<std::string>& args, const fs::path& home) {
 // Windows 使用 UTF-16 原始命令行，避免中文安装路径被本地代码页改写。失败时同时输出控制台和启动日志。
 int main(int argc, char** argv) {
   namespace fs = std::filesystem;
-  std::vector<std::string> args;
-  fs::path home;
+  fs::path log_dir;
   try {
-#ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);
-    std::wstring buffer(32768, 0);
-    auto n = GetModuleFileNameW(nullptr, buffer.data(), DWORD(buffer.size()));
-    if (!n || n >= buffer.size())
-      throw std::runtime_error("Cannot locate AnyDIVA.exe");
-    home = fs::path(buffer.substr(0, n)).parent_path();
-    std::unique_ptr<LPWSTR, decltype(&LocalFree)> wide(
-        CommandLineToArgvW(GetCommandLineW(), &argc), &LocalFree);
-    if (!wide)
-      throw std::runtime_error("Invalid command line");
-    for (int i = 0; i < argc; ++i) {
-      auto s = fs::path(wide.get()[i]).u8string();
-      args.emplace_back(reinterpret_cast<const char*>(s.c_str()));
-    }
-#else
-    home = fs::canonical(argv[0]).parent_path();
-    args.assign(argv, argv + argc);
-#endif
-    return anydiva::Start(args, home);
+    anydiva::platform::ConfigureConsoleUtf8();
+    const auto home = anydiva::platform::ExecutableDirectory(argc, argv);
+    auto args = anydiva::platform::CommandLineUtf8(argc, argv);
+    return anydiva::Start(anydiva::Launch::Parse(args, home), log_dir);
   } catch (const std::exception& e) {
     std::cerr << "AnyDIVA: " << e.what() << '\n';
-    if (!home.empty())
-      std::ofstream(home / "AnyDIVA.log", std::ios::app) << e.what() << '\n';
+    if (!log_dir.empty()) {
+      std::error_code ec;
+      fs::create_directories(log_dir, ec);
+      if (!ec)
+        std::ofstream(log_dir / "AnyDIVA.log", std::ios::app) << e.what() << '\n';
+    }
     return 1;
   }
 }

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -33,8 +34,8 @@ class CpkSource {
 
   std::ifstream input_;
   std::uint64_t length_{};
-  void* algorithm_{};
-  void* key_{};
+  struct Cipher;
+  std::unique_ptr<Cipher> cipher_;
 };
 }  // namespace mml
 #endif  // ANYDIVA_DEPS_CPK_MML_CPK_H_

@@ -4,13 +4,15 @@
 
 ## 资源与存档
 
-资源路径按以下顺序选择。指定的路径无效时，程序会报告错误并将原因写入程序旁的 `AnyDIVA.log`。
+资源路径按以下顺序选择。指定的路径无效时，程序向控制台报告错误。确认数据目录可用后，运行错误也会写入其中的 `AnyDIVA.log`。
 
 1. 命令行 `--cpk` 指向含 `diva_main.cpk` 的目录，或 `--rom` 指向含 `pv_db.txt` 的解包目录。
-2. 程序旁 `preferences.json` 中的非空 `romPath`。
+2. 数据目录内 `preferences.json` 中的非空 `romPath`。
 3. EXE 所在目录中的游戏包或 `rom` 子目录。
 
-首次配置可将[示例](../preferences.example.json)复制到程序旁并改名为 `preferences.json`。配置中的相对路径从 EXE 所在目录计算，命令行相对路径从工作目录计算。设置、成绩和自绘图案分别保存在 `preferences.json`、`rhythm-scores.json` 和 `shirts/`。升级程序时请保留这些内容。
+Windows 和 Linux 默认使用程序所在目录保存数据，macOS 默认使用 `~/Library/Application Support/AnyDIVA`。可用 `--data-dir PATH` 指定独立目录，请将它放在 ROM 之外。默认报告目录是该目录下的 `checks/`，`--output PATH` 只覆盖报告位置。
+
+首次配置可将[示例](../preferences.example.json)复制到数据目录并改名为 `preferences.json`。配置中的相对资源路径从安装目录计算，命令行相对路径从工作目录计算。切换数据目录时，若要延续原有设置、成绩和自绘图案，请在退出后将 `preferences.json`、`rhythm-scores.json` 和 `shirts/` 一起复制过去。
 
 ## 语言、DLC 与模组
 

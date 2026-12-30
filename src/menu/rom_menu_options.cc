@@ -129,7 +129,7 @@ void RomMenu::State::OpenOptions() {
     auto& book = GetBook("nswgam_option");
     option_assets_ = book.Length("option_top_menu_in") > 0;
   } catch (const std::exception&) {
-    // 精简 ROM 缺少选项包时保留旧的 ImGui 页，避免整个原始菜单失效。
+    // 精简 ROM 缺少选项包时保留原版画布，由 DrawOptions 显示明确错误。
     return;
   }
   OptionValues values;
@@ -150,6 +150,290 @@ void RomMenu::State::OpenOptions() {
       values,
       Enumerate(values.system.window, renderer_ && !library_.opts_.check),
       Now());
+}
+
+void RomMenu::State::OpenExtendedOptions() {
+  // Keep the draft alongside the native menu state.  The old implementation
+  // opened Library::SettingsUi here, which made the O/Start entry switch to an
+  // ImGui modal even though the ROM already contains the option artwork.
+  extended_origin_ = page_;
+  if (page_ != Page::kOptions)
+    GoToPage(Page::kOptions);
+  if (!option_assets_) {
+    // A stripped installation may omit the option AET. Keep the page on the
+    // native canvas so the user sees the resource error instead of an ImGui
+    // settings modal.
+    extended_options_ = true;
+    extended_snapshot_.reset();
+    return;
+  }
+  if (library_.draft_language_.empty()) {
+    library_.draft_language_ = library_.menu_language_;
+    library_.draft_dlc_ = library_.opts_.assets.dlc;
+  }
+  const auto& quality = renderer_ ? renderer_->Graphics().Settings()
+                                  : extended_quality_;
+  extended_snapshot_ = ExtendedSnapshot{
+      quality,
+      renderer_ ? renderer_->CurrentMsaa() : extended_msaa_,
+      library_.toon_,
+      library_.play_mode_,
+      library_.branch_,
+      library_.auto_branch_,
+      library_.rhythm_display_.lyrics,
+      library_.rhythm_display_.hit_sounds,
+      library_.offset,
+      library_.selector_theme_,
+      library_.auto_preview_,
+      library_.bgm_volume_,
+      library_.se_volume_,
+      library_.button_volume_,
+      library_.stage_volume_,
+      library_.draft_language_,
+      library_.draft_dlc_};
+  extended_row_ = 0;
+  extended_options_ = true;
+}
+
+namespace {
+constexpr const char* kExtendedLabels[] = {
+    "渲染风格",       "抗锯齿",       "超采样",       "多重采样",
+    "菜单与曲库语言", "加载 DLC",      "演出模式",     "演出分支",
+    "显示歌词",       "打击音效",     "普通全曲校准", "菜单音乐",
+    "自动试听",       "菜单音量",     "音效音量",     "打击音量",
+    "演出音量"};
+
+std::string LanguageLabel(std::string_view code) {
+  if (code == "base")
+    code = "ja";
+  for (const auto& language : kMenuLanguages)
+    if (language.code == code)
+      return std::string(language.label);
+  return "默认";
+}
+}  // namespace
+
+std::string RomMenu::State::ExtendedValue(int row) const {
+  const auto& library = library_;
+  const auto& quality = renderer_ ? renderer_->Graphics().Settings()
+                                  : extended_quality_;
+  switch (row) {
+    case 0:
+      return library.toon_ ? "MEGA39's" : "Future Tone";
+    case 1:
+      return quality.aa == 0 ? "MLAA" : quality.aa == 1 ? "FXAA" : "关闭";
+    case 2:
+      return std::to_string(1 + quality.scale * .5f) + "x";
+    case 3:
+      return std::to_string(renderer_ ? renderer_->CurrentMsaa()
+                                      : extended_msaa_) +
+             "x";
+    case 4:
+      return LanguageLabel(library.draft_language_);
+    case 5:
+      return library.draft_dlc_ ? "开启" : "关闭";
+    case 6:
+      return library.play_mode_ == 0 ? "音乐游戏"
+             : library.play_mode_ == 1 ? "MV 鉴赏"
+                                       : "练习";
+    case 7:
+      return library.auto_branch_
+                 ? "自动"
+                 : library.branch_ == 2 ? "成功" : "普通";
+    case 8:
+      return library.rhythm_display_.lyrics ? "开启" : "关闭";
+    case 9:
+      return library.rhythm_display_.hit_sounds ? "开启" : "关闭";
+    case 10:
+      return (library.ArcadeController() ? "街机 " : "普通 ") +
+             std::to_string(library.PlaybackOffset()) + " ms";
+    case 11:
+      return Library::kBgmThemes[library.selector_theme_ + 1];
+    case 12:
+      return library.auto_preview_ ? "开启" : "关闭";
+    case 13:
+      return std::to_string(int(std::lround(library.bgm_volume_ * 100))) +
+             "%";
+    case 14:
+      return std::to_string(int(std::lround(library.se_volume_ * 100))) + "%";
+    case 15:
+      return std::to_string(int(std::lround(library.button_volume_ * 100))) + "%";
+    case 16:
+      return std::to_string(int(std::lround(library.stage_volume_ * 100))) + "%";
+  }
+  return {};
+}
+
+void RomMenu::State::ExtendedKey(SDL_Keycode key) {
+  if (key == SDLK_ESCAPE) {
+    const auto origin = extended_origin_;
+    if (extended_snapshot_) {
+      const auto& snapshot = *extended_snapshot_;
+      if (renderer_)
+        renderer_->Graphics().Settings() = snapshot.quality;
+      else
+        extended_quality_ = snapshot.quality;
+      extended_msaa_ = snapshot.msaa;
+      library_.toon_ = snapshot.toon;
+      library_.play_mode_ = snapshot.play_mode;
+      library_.branch_ = snapshot.branch;
+      library_.auto_branch_ = snapshot.auto_branch;
+      library_.rhythm_display_.lyrics = snapshot.lyrics;
+      library_.rhythm_display_.hit_sounds = snapshot.hit_sounds;
+      library_.offset = snapshot.offset;
+      library_.selector_theme_ = snapshot.theme;
+      library_.auto_preview_ = snapshot.auto_preview;
+      library_.bgm_volume_ = snapshot.bgm_volume;
+      library_.se_volume_ = snapshot.se_volume;
+      library_.button_volume_ = snapshot.button_volume;
+      library_.stage_volume_ = snapshot.stage_volume;
+      library_.draft_language_ = snapshot.language;
+      library_.draft_dlc_ = snapshot.dlc;
+      library_.SetTheme(library_.selector_theme_);
+      if (library_.menu_audio_)
+        library_.menu_audio_->SetVolumes(library_.bgm_volume_,
+                                         library_.se_volume_,
+                                         library_.button_volume_);
+      library_.SchedulePreview();
+    }
+    extended_options_ = false;
+    extended_snapshot_.reset();
+    library_.MenuOperation("se_ft_sys_cansel_01");
+    if (origin != Page::kOptions)
+      GoToPage(origin);
+    return;
+  }
+  if (key == SDLK_UP || key == SDLK_DOWN) {
+    const int count = int(std::size(kExtendedLabels));
+    extended_row_ = (extended_row_ + (key == SDLK_UP ? count - 1 : 1)) % count;
+    library_.MenuOperation("se_ft_sys_select_01");
+    return;
+  }
+  const int direction = key == SDLK_LEFT ? -1 : key == SDLK_RIGHT ? 1 : 0;
+  if (direction) {
+    auto& quality = renderer_ ? renderer_->Graphics().Settings()
+                              : extended_quality_;
+    switch (extended_row_) {
+      case 0:
+        library_.toon_ = !library_.toon_;
+        break;
+      case 1:
+        quality.aa = (quality.aa + direction + 3) % 3;
+        break;
+      case 2:
+        quality.scale = (quality.scale + direction + 3) % 3;
+        break;
+      case 3:
+        if (renderer_) {
+          // Renderer exposes the same forward cycle as the F6 shortcut. Two
+          // forward steps are the inverse of one step in the 0/2/4 sequence.
+          const int cycles = direction > 0 ? 1 : 2;
+          for (int i = 0; i < cycles; ++i)
+            renderer_->CycleMsaa();
+        } else if (direction > 0)
+          extended_msaa_ = extended_msaa_ == 4 ? 0 : extended_msaa_ + 2;
+        else
+          extended_msaa_ = extended_msaa_ == 0 ? 4 : extended_msaa_ - 2;
+        break;
+      case 4: {
+        int selected = 0;
+        for (int i = 0; i < int(kMenuLanguages.size()); ++i)
+          if (kMenuLanguages[i].code == library_.draft_language_)
+            selected = i;
+        selected = (selected + direction + int(kMenuLanguages.size())) %
+                   int(kMenuLanguages.size());
+        library_.draft_language_ = std::string(kMenuLanguages[selected].code);
+        break;
+      }
+      case 5:
+        library_.draft_dlc_ = !library_.draft_dlc_;
+        break;
+      case 6:
+        library_.play_mode_ = (library_.play_mode_ + direction + 3) % 3;
+        break;
+      case 7:
+        {
+          int branch = library_.auto_branch_ ? 2 : library_.branch_ - 1;
+          branch = (branch + direction + 3) % 3;
+          library_.auto_branch_ = branch == 2;
+          if (!library_.auto_branch_)
+            library_.branch_ = branch + 1;
+        }
+        break;
+      case 8:
+        library_.rhythm_display_.lyrics = !library_.rhythm_display_.lyrics;
+        break;
+      case 9:
+        library_.rhythm_display_.hit_sounds =
+            !library_.rhythm_display_.hit_sounds;
+        break;
+      case 10:
+        library_.offset = ClampTimingMs(library_.offset + direction * 5);
+        break;
+      case 11:
+        library_.selector_theme_ =
+            (library_.selector_theme_ + 1 + direction + 4) % 4 - 1;
+        library_.SetTheme(library_.selector_theme_);
+        break;
+      case 12:
+        library_.auto_preview_ = !library_.auto_preview_;
+        library_.SchedulePreview();
+        break;
+      case 13:
+        library_.bgm_volume_ =
+            std::clamp(library_.bgm_volume_ + direction * .05f, 0.f, 1.f);
+        break;
+      case 14:
+        library_.se_volume_ =
+            std::clamp(library_.se_volume_ + direction * .05f, 0.f, 1.f);
+        break;
+      case 15:
+        library_.button_volume_ = std::clamp(
+            library_.button_volume_ + direction * .05f, 0.f, 1.f);
+        break;
+      case 16:
+        library_.stage_volume_ =
+            std::clamp(library_.stage_volume_ + direction * .05f, 0.f, 1.f);
+        break;
+    }
+    if (library_.menu_audio_ && extended_row_ >= 13 && extended_row_ <= 15)
+      library_.menu_audio_->SetVolumes(library_.bgm_volume_,
+                                       library_.se_volume_,
+                                       library_.button_volume_);
+    library_.MenuOperation("se_ft_music_selector_set_change_01");
+    return;
+  }
+  if (key != SDLK_RETURN && key != SDLK_KP_ENTER && key != SDLK_SPACE)
+    return;
+  const bool reload = library_.draft_language_ != library_.menu_language_ ||
+                      library_.draft_dlc_ != library_.opts_.assets.dlc;
+  extended_options_ = false;
+  extended_snapshot_.reset();
+  if (reload)
+    library_.RequestAssetReload();
+  else if (library_.save_options_)
+    library_.save_options_();
+  library_.MenuOperation("se_ft_sys_enter_01");
+}
+
+bool RomMenu::State::ExtendedPointer(float x, float y, float wheel, bool left) {
+  if (wheel != 0)
+    ExtendedKey(wheel > 0 ? SDLK_UP : SDLK_DOWN);
+  if (!left)
+    return true;
+  if (x > 1680 && y > 980) {
+    ExtendedKey(SDLK_ESCAPE);
+    return true;
+  }
+  if (x > 1450 && y > 980) {
+    ExtendedKey(SDLK_RETURN);
+    return true;
+  }
+  const int row = std::clamp(int((y - 215) / 47), 0,
+                             int(std::size(kExtendedLabels)) - 1);
+  extended_row_ = row;
+  ExtendedKey(x < 960 ? SDLK_LEFT : SDLK_RIGHT);
+  return true;
 }
 
 // 只触碰当前子页的设备。未确认前更改限于运行时，快照仍可恢复原来的完整精度。
@@ -193,7 +477,7 @@ void RomMenu::State::OptionEffect(Action action) {
       GoToPage(Page::kMain);
       return;
     case Action::kExtended:
-      refresh_options_ = library_.show_settings_ = true;
+      OpenExtendedOptions();
       return;
     case Action::kUpdate: {
       bool changed = library_.system_.auto_save != current.system.auto_save;
@@ -282,6 +566,34 @@ void RomMenu::State::OptionKey(SDL_Keycode key) {
   }
 }
 
+void RomMenu::State::DrawExtendedOptions(AnimationBook& book, MenuOverlay& ui,
+                                         float elapsed) {
+  DrawBackground();
+  const float frame = UseStaticLayout() ? 150.f : elapsed;
+  if (book.Length("option_top_menu_in"))
+    book.Draw("option_top_menu_in", book.PanelFrame("option_top_menu_in", frame,
+                                                      -1));
+  book.Draw("footer_back", std::fmod(elapsed, 1500.f));
+  book.Draw("footer_01", std::min(elapsed, 30.f));
+  ui.Label("扩展设置", 960, 120, 44, 900, IM_COL32_WHITE);
+  constexpr float kTop = 230.f;
+  constexpr float kStep = 45.f;
+  for (int i = 0; i < int(std::size(kExtendedLabels)); ++i) {
+    const bool selected = i == extended_row_;
+    const auto color = selected ? IM_COL32(255, 255, 255, 255)
+                                : rom_menu_internal::kLabelInk;
+    const float y = kTop + kStep * i;
+    if (selected)
+      ui.draw_list->AddRectFilled(ui.Position(260, y - 25),
+                                  ui.Position(1660, y + 25),
+                                  IM_COL32(35, 74, 135, 160), 8);
+    ui.Label(kExtendedLabels[i], 350, y, selected ? 31 : 27, 540, color, .5f);
+    ui.Label(ExtendedValue(i), 1330, y, selected ? 31 : 27, 480, color, .5f);
+  }
+  ui.Label("↑↓ 选择    ←→ 调整    Enter 保存    Esc 返回", 960, 1012, 28,
+           1250, IM_COL32_WHITE);
+}
+
 // 使用上一帧真正提交到屏幕的锚点判断命中；弹窗出现后屏蔽底层按钮和滚轮。
 bool RomMenu::State::OptionPointer(float x, float y, float wheel, bool left) {
   if (options_.Prompt() != Dialog::kNone) {
@@ -333,8 +645,24 @@ bool RomMenu::State::OptionPointer(float x, float y, float wheel, bool left) {
   return true;
 }
 
+
 // 顶层、三套子页共用同一绘制路径。图层负责静态文字和动效，动态值跟随当前按钮的占位符。
 void RomMenu::State::DrawOptions(MenuOverlay& ui, float elapsed) {
+  if (!option_assets_) {
+    // Keep the failure on the native menu canvas.  A missing option archive
+    // must not silently open the ImGui settings panel or leave the page blank.
+    DrawBackground();
+    ui.Label("原版设置资源缺失", 960, 420, 48, 1100, IM_COL32_WHITE);
+    ui.Label("请检查 ROM 的 nswgam_option 图集后重试", 960, 500, 32, 1200,
+             IM_COL32(220, 225, 235, 255));
+    ui.Label("Esc 返回", 960, 1012, 28, 600, IM_COL32_WHITE);
+    return;
+  }
+  if (extended_options_) {
+    auto& book = GetBook("nswgam_option");
+    DrawExtendedOptions(book, ui, elapsed);
+    return;
+  }
   if (refresh_options_ && !library_.show_settings_) {
     refresh_options_ = false;
     int focus = options_.Row();

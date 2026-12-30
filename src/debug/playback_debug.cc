@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -17,12 +18,9 @@
 #include "actors/assets.h"
 #include "effects/effects.h"
 #include "pipeline/pipeline.h"
+#include "platform/runtime.h"
 #include "resources/rom.h"
 #include "scene/stages.h"
-#ifdef _WIN32
-#include <windows.h>
-#include <psapi.h>
-#endif
 
 namespace anydiva {
 namespace {
@@ -212,14 +210,18 @@ void PlaybackDebug::Performance(const std::filesystem::path& directory,
   };
   plot("帧间隔 ms", PointValue<&Frame::ms>, 100);
   plot("GPU ms", PointValue<&Frame::gpu_ms>, 100);
-  if (working_set > 0)
-    plot("工作集 MiB", PointValue<&Frame::memory>, FLT_MAX);
   const auto& f = frames.back();
+  if (f.memory > 0)
+    plot("常驻内存 MiB", PointValue<&Frame::memory>, FLT_MAX);
   ImGui::TextWrapped(
       "当前 %.2f ms / GPU %.2f ms   Draw %u   Tri %u   GPU %.1f MiB", f.ms,
       f.gpu_ms, f.draws, f.triangles, f.gpu_memory);
-  ImGui::TextWrapped("工作集 %.1f MiB    纹理 %d    缓冲区 %d", f.memory,
-                     f.textures, f.buffers);
+  if (f.memory > 0)
+    ImGui::TextWrapped("常驻内存 %.1f MiB    纹理 %d    缓冲区 %d", f.memory,
+                       f.textures, f.buffers);
+  else
+    ImGui::TextWrapped("常驻内存不可用    纹理 %d    缓冲区 %d", f.textures,
+                       f.buffers);
   const auto& c = f.costs;
   ImGui::TextWrapped(
       "主线程 ms   舞台 %.2f    上传 %.2f    角色 %.2f    3D 提交 %.2f",
@@ -268,25 +270,14 @@ void PlaybackDebug::Collect(double t, Renderer& renderer) {
   f.buffers = s->numVertexBuffers + s->numIndexBuffers +
               s->numDynamicVertexBuffers + s->numDynamicIndexBuffers;
   f.gpu_memory = double(std::max<int64_t>(0, s->gpuMemoryUsed)) / 1048576.0;
+  ++memory_tick;
+  if (memory_tick == 1 || (memory_tick & 31u) == 0)
+    working_set = double(platform::ResidentBytes().value_or(0)) / 1048576.0;
   f.memory = working_set;
   if (record) {
     frames.push_back(f);
     while (frames.size() > frame_limit)
       frames.pop_front();
-  }
-  ++memory_tick;
-  if (memory_tick == 1 || (memory_tick & 31u) == 0) {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS_EX counters{};
-    counters.cb = sizeof(counters);
-    if (GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
-            sizeof(counters)))
-      working_set = double(counters.WorkingSetSize) / 1048576.0;
-    if (record && !frames.empty())
-      frames.back().memory = working_set;
-#endif
   }
 }
 

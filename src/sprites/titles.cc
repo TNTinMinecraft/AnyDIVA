@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "menu/menu_locale.h"
+#include "platform/number.h"
 #include "resources/dsc.h"
 #include "resources/rom.h"
 #include "sprites/sprite_cache.h"
@@ -470,7 +471,7 @@ class Schedule {
         it != song.display.end()) {
       const auto& text = it->second;
       const auto end = text.data() + text.size();
-      auto [p, error] = std::from_chars(text.data(), end, start);
+      auto [p, error] = platform::FromChars(text.data(), end, start);
       if (error != std::errc{} || p != end || !std::isfinite(start) ||
           start < 0.) {
         ++missing_;

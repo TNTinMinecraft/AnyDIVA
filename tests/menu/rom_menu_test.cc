@@ -1488,6 +1488,87 @@ void AnimatedRows(Rom& rom, Scores& scores, const fs::path& temporary) {
         "Returning to the same song did not restart the title pause");
   target->title = title;
 }
+
+// The O shortcut from the ROM selector must stay on the resource-backed option
+// page.  Compose is intentionally headless here, so this also guards the path
+// against dereferencing a desktop renderer while the AET menu is sampled.
+void ExtendedResourceOptions(Rom& rom, Scores& scores,
+                             const fs::path& temporary) {
+  const Screen screen{1920, 1080, 1};
+
+  // Keyboard editing must use the AET-backed page and Esc must restore the
+  // complete snapshot without writing a style change to preferences.
+  auto cancel = MakeOptions(temporary, 832);
+  const auto original_style = cancel.prefs->style;
+  Library cancelled(rom, cancel, scores);
+  cancelled.SetMenuFrame(0);
+  RomMenu cancel_menu(cancelled, true);
+  screen.Frame(cancel_menu, {0, 0});
+  cancel_menu.Key(SDLK_o);
+  Check(cancel_menu.Page() == "options", "O did not open native options");
+  cancel_menu.Key(SDLK_RIGHT);
+  cancel_menu.Key(SDLK_ESCAPE);
+  cancelled.StorePreferences();
+  Check(cancel_menu.Page() == "songs" && cancel.prefs->style == original_style,
+        "Esc did not roll back the native options draft");
+
+  // Enter commits the same keyboard edit while staying on the options page.
+  auto keyboard = MakeOptions(temporary, 832);
+  Library committed(rom, keyboard, scores);
+  committed.SetMenuFrame(0);
+  RomMenu keyboard_menu(committed, true);
+  keyboard_menu.Key(SDLK_o);
+  keyboard_menu.Key(SDLK_RIGHT);
+  keyboard_menu.Key(SDLK_RETURN);
+  committed.StorePreferences();
+  Check(keyboard_menu.Page() == "options" && keyboard.prefs->style == "ft",
+        "Enter did not commit the native options draft");
+
+  // The footer hit targets and right-click return share the resource page's
+  // pointer path, so test both the commit button and the native back action.
+  auto mouse = MakeOptions(temporary, 832);
+  Library pointed(rom, mouse, scores);
+  pointed.SetMenuFrame(0);
+  RomMenu mouse_menu(pointed, true);
+  screen.Frame(mouse_menu, {0, 0});
+  mouse_menu.Key(SDLK_o);
+  screen.Frame(mouse_menu, {0, 0});
+  screen.Click(mouse_menu, 1200, 230);   // row 0, right half -> Future Tone
+  screen.Click(mouse_menu, 1500, 1012);  // Enter
+  pointed.StorePreferences();
+  Check(mouse_menu.Page() == "options" && mouse.prefs->style == "ft",
+        "Mouse did not commit the native options page");
+
+  auto right = MakeOptions(temporary, 832);
+  Library right_click(rom, right, scores);
+  right_click.SetMenuFrame(0);
+  RomMenu right_menu(right_click, true);
+  right_menu.Key(SDLK_o);
+  screen.Frame(right_menu, {0, 0});
+  screen.Click(right_menu, 1200, 500, 1);
+  Check(right_menu.Page() == "songs", "Right click did not return from options");
+
+  // The original system option transaction still owns its timed preview. A
+  // 15-second timeout must restore the sound draft and never leak it to prefs.
+  auto timeout = MakeOptions(temporary, 832);
+  Library timed(rom, timeout, scores);
+  timed.SetMenuFrame(0);
+  RomMenu timed_menu(timed, true);
+  timed_menu.Key(SDLK_ESCAPE);  // songs -> main
+  for (int i = 0; i < 5; ++i)
+    timed_menu.Key(SDLK_DOWN);
+  timed_menu.Key(SDLK_RETURN);  // main -> options
+  timed_menu.Key(SDLK_RETURN);  // top -> sound
+  timed_menu.Key(SDLK_DOWN);
+  timed_menu.Key(SDLK_DOWN);    // BGM volume
+  timed_menu.Key(SDLK_RIGHT);
+  timed_menu.Key(SDLK_RETURN);  // start timed preview
+  timed.SetMenuFrame(901);      // just beyond 15 seconds at 60 Hz
+  timed_menu.Key(SDLK_RETURN);
+  timed.StorePreferences();
+  Check(timeout.prefs->music_volume == 1.f && !timed.PreviewingOptions(),
+        "Timed native option preview did not roll back");
+}
 }  // namespace
 
 // 同一套原始布局覆盖常规、超宽、竖屏和不同 DPI，不改动用户偏好。
@@ -1520,6 +1601,7 @@ int main(int argc, char** argv) try {
   MainTransitions(rom, scores, path);
   MainCredits(rom, scores, path);
   AnimatedRows(rom, scores, path);
+  ExtendedResourceOptions(rom, scores, path);
   SwitchLanguages(rom, scores, path, {1366, 768, 1.25f});
   for (auto screen : {Screen{1280, 720, 1}, Screen{1920, 1080, 1},
                       Screen{1366, 768, 1.25f}, Screen{2560, 1080, 1.25f},

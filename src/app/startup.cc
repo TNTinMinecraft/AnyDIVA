@@ -5,17 +5,11 @@
 #include <stdexcept>
 #include <system_error>
 
+#include "app/arguments.h"
+#include "platform/directory_picker.h"
 #include "player/player.h"
 #include "resources/asset_io.h"
 #include "resources/rom.h"
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <shlobj.h>
-#endif
 
 namespace anydiva {
 namespace fs = std::filesystem;
@@ -83,16 +77,6 @@ fs::path ResolveRoot(const fs::path& path, bool& nested) {
   }
   return root;
 }
-
-#ifdef _WIN32
-// 目录选择器创建完成后才可设置起始位置。路径由同步调用方持有。
-int CALLBACK BrowseCallback(HWND window, UINT message, LPARAM, LPARAM data) {
-  if (message == BFFM_INITIALIZED && data) {
-    SendMessageW(window, BFFM_SETSELECTIONW, TRUE, data);
-  }
-  return 0;
-}
-#endif
 }  // namespace
 
 std::string StartupReport::Summary() const {
@@ -113,7 +97,8 @@ std::string StartupReport::Summary() const {
   return out.str();
 }
 
-StartupReport InspectStartup(const fs::path& home, const fs::path& requested) {
+StartupReport InspectStartup(const fs::path& home, const fs::path& requested,
+                             const fs::path& data_dir) {
   StartupReport report;
   report.requested = Normalized(requested.empty() ? home : requested);
   // 只检查被指定的一个根，没有指定时以 EXE 所在目录为根。
@@ -133,7 +118,8 @@ StartupReport InspectStartup(const fs::path& home, const fs::path& requested) {
     report.errors.push_back("Missing diva_main.cpk or rom/pv_db.txt in " +
                             Text(root));
     report.errors.push_back("Pass --cpk or --rom, or set romPath in " +
-                            Text(home / "preferences.json"));
+                            Text((data_dir.empty() ? home : data_dir) /
+                                 "preferences.json"));
     return report;
   }
   if (Regular(root / "diva_main.cpk")) {
@@ -163,37 +149,11 @@ StartupReport InspectStartup(const fs::path& home, const fs::path& requested) {
 }
 
 std::optional<fs::path> ChooseRomDirectory(const fs::path& initial) {
-#ifdef _WIN32
-  const HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  BROWSEINFOW browse{};
-  browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-  std::wstring title = L"请选择含 diva_main.cpk 的游戏目录或已解包的 ROM 目录";
-  browse.lpszTitle = title.c_str();
-  const std::wstring start = initial.wstring();
-  browse.lpfn = BrowseCallback;
-  browse.lParam = reinterpret_cast<LPARAM>(start.c_str());
-  PIDLIST_ABSOLUTE list = SHBrowseForFolderW(&browse);
-  if (!list) {
-    if (SUCCEEDED(apartment))
-      CoUninitialize();
-    return {};
-  }
-  wchar_t buffer[MAX_PATH]{};
-  const bool ok = SHGetPathFromIDListW(list, buffer) != FALSE;
-  CoTaskMemFree(list);
-  if (SUCCEEDED(apartment))
-    CoUninitialize();
-  if (!ok)
-    return {};
-  return fs::path(buffer);
-#else
-  (void)initial;
-  return {};
-#endif
+  return platform::PickRomDirectory(initial);
 }
 
 bool RecoverRom(Options& options, const fs::path& home, bool allow_dialog) {
-  auto report = InspectStartup(home, options.rom);
+  auto report = InspectStartup(home, options.rom, options.data_dir);
   if (report.Valid()) {
     options.rom = report.resolved;
     return true;
@@ -203,7 +163,7 @@ bool RecoverRom(Options& options, const fs::path& home, bool allow_dialog) {
   auto selected = ChooseRomDirectory(options.rom.empty() ? home : options.rom);
   if (!selected)
     return false;
-  report = InspectStartup(home, *selected);
+  report = InspectStartup(home, *selected, options.data_dir);
   if (!report.Valid())
     return false;
   options.rom = report.resolved;
@@ -213,7 +173,7 @@ bool RecoverRom(Options& options, const fs::path& home, bool allow_dialog) {
 Rom OpenLibrary(Options& options, bool explicit_rom) {
   if (explicit_rom && options.rom.empty())
     throw std::invalid_argument("--rom requires a directory");
-  const auto report = InspectStartup(options.home, options.rom);
+  const auto report = InspectStartup(options.home, options.rom, options.data_dir);
   if (!report.Valid())
     throw std::runtime_error(report.Summary());
 
@@ -227,6 +187,9 @@ Rom OpenLibrary(Options& options, bool explicit_rom) {
                               Directory(report.requested / "mods"));
     auto rom = Rom::Open(nested_game ? report.requested : report.resolved,
                          options.assets);
+    // 宿主也会直接调用核心入口。以实际挂载根为准，允许解包 rom 的同级数据目录。
+    if (options.DataDirectory() != options.home)
+      ValidateOutput(options.DataDirectory(), rom.source);
     options.rom = rom.source;
     return rom;
   } catch (const std::runtime_error& error) {

@@ -39,6 +39,7 @@ Thumbs.db
 /releases/
 
 # Player files, local game resources and secrets
+/MEMORY.md
 preferences.json
 rhythm-scores.json
 imgui.ini

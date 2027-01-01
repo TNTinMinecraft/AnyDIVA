@@ -15,6 +15,7 @@
 #endif
 
 #include "pipeline/pipeline.h"
+#include "pipeline/screenshot.h"
 #include "platform/native_window.h"
 #include "platform/window_input.h"
 #include "resources/rom.h"
@@ -134,25 +135,23 @@ struct Renderer::State final : bgfx::CallbackI {
   void screenShot(const char* name, uint32_t width, uint32_t height,
                   uint32_t pitch, bgfx::TextureFormat::Enum format,
                   const void* data, uint32_t size, bool flip) override {
-    if (!name || !width || !height || !data || width * 4ull > pitch ||
-        uint64_t(pitch) * height > size ||
-        (format != bgfx::TextureFormat::BGRA8 &&
-         format != bgfx::TextureFormat::RGBA8)) {
-      std::cerr << "Invalid screenshot format\n";
+    const pipeline_detail::ScreenshotLayout layout{width, height, pitch};
+    auto invalid = [&](const char* reason) {
+      std::cerr << "Invalid screenshot " << reason << ' ' << width << 'x'
+                << height << " pitch=" << pitch << " format=" << int(format)
+                << " bytes=" << size << " required=" << layout.RequiredBytes()
+                << '\n';
+    };
+    const bool bgra = format == bgfx::TextureFormat::BGRA8;
+    if (!name || (!bgra && format != bgfx::TextureFormat::RGBA8)) {
+      invalid(!name ? "name" : "format");
       return;
     }
     try {
-      auto src = static_cast<const uint8_t*>(data);
-      std::vector<uint8_t> rgb(size_t(width) * height * 3);
-      for (uint32_t y = 0; y < height; ++y) {
-        auto row = src + pitch * (flip ? height - 1 - y : y);
-        auto dest = rgb.data() + y * width * 3;
-        int bgr = format == bgfx::TextureFormat::BGRA8 ? 2 : 0;
-        for (uint32_t x = 0; x < width; ++x, row += 4, dest += 3) {
-          dest[0] = row[bgr];
-          dest[1] = row[1];
-          dest[2] = row[2 - bgr];
-        }
+      auto rgb = layout.Rgb(data, size, bgra, flip);
+      if (rgb.empty()) {
+        invalid("buffer");
+        return;
       }
       std::ofstream out(std::filesystem::path(
                             reinterpret_cast<const char8_t*>(name)) += ".png",

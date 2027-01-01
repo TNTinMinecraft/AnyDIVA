@@ -52,7 +52,8 @@ bool ActorRig::Evaluate(double seconds, PhysicsFrame& frame, float merged_ratio,
     return false;
   frame.layers = motion_.layers;
   frame.model = motion_.MotionModel();
-  frame.wind = wind_.Sample(timeline_, slot_, seconds);
+  frame.wind = wind_.Sample(timeline_, seconds);
+  frame.wind_scale = timeline_.WindScale(slot_, seconds);
   BindPose(motion_.world, frame);
   return true;
 }
@@ -101,11 +102,11 @@ bool ActorRig::Sample(double seconds, float merged_ratio,
   display_offset_ = Pos(display) - Pos(pose_.model);
   motion_.IkGoals(goals_);
   physics_.Sample(
-      seconds, pose_.skin, pose_.model, pose_.wind,
+      seconds, pose_,
       [this](double time, PhysicsFrame& frame) {
         return Evaluate(time, frame);
       },
-      &pose_.joints, pose_.layers, merged_ratio);
+      merged_ratio);
   // OSG 和 CLS 写回的是模型空间坐标。此后所有渲染和装备挂接统一取显示矩阵。
   pose_.model = display;
   if (merged_ratio > 0.f)
@@ -117,7 +118,8 @@ void ActorRig::Inspect(RigFrame& frame, bool with_physics) const {
   frame.slot = slot_;
   frame.layers = pose_.layers;
   frame.goals = goals_;
-  frame.wind = pose_.wind;
+  frame.stage_wind = pose_.wind;
+  frame.wind_scale = pose_.wind_scale;
   motion_.Hierarchy(frame.parents);
   for (std::size_t i = 0; i < keys_.size(); ++i) {
     frame.names[i] = motion_.Name(int(i));

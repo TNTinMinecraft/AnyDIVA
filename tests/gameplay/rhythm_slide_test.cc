@@ -26,11 +26,11 @@ void Require(bool ok, const std::string& reason) {
 }
 
 // 固定相对时钟，方向、X 排列和成员顺序完全由传入谱面决定。
-RhythmGame Pair(RhythmGroup group) {
+RhythmGame Pair(RhythmGroup group, float first_step = 1.f) {
   group.spawn = 0.;
   group.hit = group.flight_seconds = 1.f;
   RhythmGame g(RhythmChart{{group}}, 3, true);
-  g.AdvanceFrame(0., 1.f, {}, 16);
+  g.AdvanceFrame(0., first_step, {}, 16);
   return g;
 }
 
@@ -92,6 +92,24 @@ void Opposite(const RhythmGroup& pair) {
   Require(g.next == 1 && g.score == 1000 + (pair.bonus ? 10 : 0) &&
               g.last_code == 9,
           "simultaneous opposite");
+
+  // 先命中谱面第二项。第二项较差时沿用其偏差，两项同档时改取第一项。
+  const bool first_left = pair.notes[0].lane == 4;
+  const auto first = Sample(1 << pair.notes[0].lane, first_left, !first_left);
+  const auto second = Sample(1 << pair.notes[1].lane, !first_left, first_left);
+  auto fine = Pair(pair, .92f);
+  fine.AdvanceFrame(.92, .08f, second);
+  fine.AdvanceFrame(1., .01f, first);
+  Require(fine.next == 1 && fine.last_code == 10 && fine.slide_score == 600 &&
+              std::abs(fine.last_error + 80.) < .001,
+          "second member's FINE replaced by first member's COOL");
+
+  auto tied = Pair(pair, .98f);
+  tied.AdvanceFrame(.98, .04f, second);
+  tied.AdvanceFrame(1.02, .01f, first);
+  Require(tied.next == 1 && tied.last_code == 9 && tied.slide_score == 1000 &&
+              std::abs(tied.last_error - 20.) < .001,
+          "tied slides did not use the first chart member's timing");
 }
 
 // 一轮输入只供给一次方向距离。连续八次能预充十一点，七次只够十点。

@@ -12,13 +12,17 @@
 
 namespace anydiva {
 
-/// 仅在打开选项时枚举。每个显示器的分辨率去重，保留当前自定义窗口大小。
+/// 仅在打开选项时枚举。桌面及候选窗口大小都用 SDL 的逻辑坐标。
 struct OptionDevices {
+  using Size = std::pair<int, int>;
   struct Display {
     std::string name;
-    std::vector<std::pair<int, int>> sizes;
+    Size desktop;
+    std::vector<Size> sizes;
   };
 
+  void AddDisplay(std::string name, Size desktop, const WindowChoice& current,
+                  Size minimum = {});
   std::vector<std::string> audio{""};
   std::vector<Display> displays;
 };
@@ -31,6 +35,8 @@ struct OptionValues {
   // 扩展设置允许演出音量独立。仅在调整 ROM 的 BGM 行时才将两者同步。
   float stage_volume = 1.f;
   int aa = 0;
+  // 用户可从预设切到自定义并保留相同的细项，手调后再根据细项匹配。
+  bool custom = false;
   bool toon = true;
   bool operator==(const OptionValues&) const = default;
 };

@@ -111,6 +111,32 @@ static_assert(kOpaque < kParticleCutout && kParticleCutout < kContour &&
               kContour < kOutline && kOutline < kTransparent);
 static_assert(kResolve < kPhotoA && kMonitorB < kStageMonitorA &&
               kStageMonitorB < kPresent);
+static_assert(kScatter < kScatterCopy && kScatterCopy < kOpaque);
+static_assert(kEdges < kWeights && kWeights < kResolve);
+
+// 7011 的 SSS 在主场景覆盖前已缩到独立纹理。查看原图或开启 MSAA 时仍需独立附件。
+inline constexpr bool ReuseScatter(int samples, bool inspecting, bool overview,
+                                   View selected) {
+  return samples <= 1 && !(inspecting && (overview || selected == kScatter));
+}
+
+static_assert(ReuseScatter(1, true, false, kResolve) &&
+              !ReuseScatter(2, false, false, kResolve) &&
+              !ReuseScatter(1, true, true, kResolve) &&
+              !ReuseScatter(1, true, false, kScatter) &&
+              ReuseScatter(1, false, true, kScatter));
+
+// 生成面积权重后，MLAA 合成只读色调映射和权重。预览边缘时保留原图。
+inline constexpr bool ReuseEdges(int aa, bool inspecting, bool overview,
+                                 View selected) {
+  return aa == 0 && !(inspecting && (overview || selected == kEdges));
+}
+
+static_assert(ReuseEdges(0, true, false, kResolve) &&
+              !ReuseEdges(1, false, false, kResolve) &&
+              !ReuseEdges(0, true, true, kResolve) &&
+              !ReuseEdges(0, true, false, kEdges) &&
+              ReuseEdges(0, false, false, kEdges));
 
 // 轮廓合成只借用不透明场景的颜色。透明物件和特效还要继续用原深度做遮挡测试。
 inline constexpr bool SharesSceneColor(View id) {
@@ -123,6 +149,23 @@ inline constexpr bool SharesSceneColor(View id) {
 inline constexpr bool UsesSceneSamples(View id) {
   return id == kOpaque || SharesSceneColor(id);
 }
+
+// 7943 #219–221 与 #240–243。景深降采样和 MLAA 面积搜索需要线性插值，
+// 其后的圆盘采样、边缘判别和按方向合成则必须读取单个纹素。
+inline constexpr uint32_t SourceSampler(View id, int aa) {
+  if (id == kTone || id == kFaceProbeA || id == kFaceProbeB ||
+      id == kFocusV || id == kFocus || id == kEdges ||
+      (id == kResolve && aa == 0))
+    return kClampUv | BGFX_SAMPLER_POINT;
+  if ((id >= kHalf && id <= kMeasure) || (id >= kCone && id <= kBloomComposite))
+    return kBlackBorder;
+  return kClampUv;
+}
+
+static_assert(SourceSampler(kWeights, 0) == kClampUv &&
+              SourceSampler(kResolve, 0) == (kClampUv | BGFX_SAMPLER_POINT) &&
+              SourceSampler(kResolve, 1) == kClampUv &&
+              SourceSampler(kPresent, 0) == kClampUv);
 
 // 每个程序独占一个 bgfx 句柄，禁止拷贝后重复销毁。
 struct Program {
@@ -170,6 +213,7 @@ struct Target {
   TextureId tex = BGFX_INVALID_HANDLE, aux = BGFX_INVALID_HANDLE,
             depth = BGFX_INVALID_HANDLE;
   int width{}, height{}, draws{};
+  bool borrowed{};
   const char* name{};
   Target() = default;
 
@@ -180,13 +224,18 @@ struct Target {
 
   // 放弃本视图对各附件的引用，名称与统计由 ResetFrame 单独维护。
   void Clear() noexcept;
-  // 同尺寸时复用，MSAA 变化由 resize 统一失效。失败时仅归还当前调用新建的资源。
+  // 同尺寸且附件来源不变时复用，MSAA 变化由 Resize 统一失效。
   void Create(View id, int w, int h, Format::Enum format, bool z, int samples,
               Target* shared);
 };
 
-struct QuadVertex {
-  float x, y, z, u, v;
+// 所有后处理视图共享一个不可变三角形，纹理方向在创建设备时确定。
+struct ScreenTriangle {
+  bgfx::VertexBufferHandle handle;
+  ScreenTriangle();
+  ~ScreenTriangle() { bgfx::destroy(handle); }
+  ScreenTriangle(const ScreenTriangle&) = delete;
+  ScreenTriangle& operator=(const ScreenTriangle&) = delete;
 };
 }  // namespace anydiva::pipeline_detail
 

@@ -158,13 +158,21 @@ struct RenderParams {
   int stage_row = -1;
 };
 
-/// 主视口持有实播景深进度，同拍的二次取景仅读数据。参数顺序为距离、范围、虚化和强度。
-class DofClock {
+/// 主视口持有后处理任务的三个实播进度，同拍的二次取景仅读数据。
+class PostProcessClock {
  public:
   void Reset() noexcept { *this = {}; }
 
  private:
   friend class RenderParamTrack;
+  // 93 和 94 从上次已完成的记录开始。source 为该记录序号，0 表示默认记录。
+  // 最后一次写入和下一次更新的进度分开保存，允许一步跨过终点。
+  struct PresetStep {
+    std::size_t next{}, source{};
+    float progress = -1.f, weight{};
+    double written{};
+  };
+  PresetStep bloom_, color_;
   std::optional<double> last_;
   std::size_t next_{};
   bool enabled_{};
@@ -183,13 +191,14 @@ class RenderParamTrack {
   std::size_t LightRevision(double seconds, bool toon) const;
   /// 演出 AET 的实例透明度。秒数相对 MUSIC_PLAY，缺少 ADP 时返回 1。
   float AetOpacity(double seconds, bool toon) const;
-  /// 2686B3 先写当前景深，再加一次基础步长。显式定位前须清空 clock。
-  void AdvanceFocus(DofClock& clock, double seconds, float step = 1.f) const;
+  /// 景深、颜色和辉光各自先写值再推进步长。显式定位前须清空 clock。
+  void AdvancePost(PostProcessClock& clock, double seconds,
+                   float step = 1.f) const;
   /// 按相对 MUSIC_PLAY 的秒数读取参数。toon 选择 MM，scatter 在 MM 内选择 SSS 或 nonsss 灯光组。
   /// alternate_lighting 对应全局 b9，只有 MM 可以选择第二灯光槽。ADP 时钟不受它影响。
   RenderParams Sample(std::string_view stage, double seconds, bool toon = false,
                       bool scatter = false, bool alternate_lighting = false,
-                      const DofClock* clock = nullptr) const;
+                      const PostProcessClock* clock = nullptr) const;
 
  private:
   struct Data;

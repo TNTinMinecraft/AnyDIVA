@@ -45,9 +45,10 @@ struct RhythmGroup {
   bool chain_head{}, continuation{}, chain_end{}, bonus{};
   int flags{};
   bool from_bar{};
-  float flight_seconds{};  ///< 脚本派发使用的单精度时长，独立于纳秒预扫结果。
+  float flight_seconds{-1.f};  ///< 实时派发的秒数，0 有效。手工构造组默认由 hit 计算。
   int bonus_window{};  ///< 区间预扫得到的闭区间序号，0 表示区间外，与运行模式无关。
   bool begins_bonus{};  ///< 新区间首组。两个奖励段之间可能没有普通组来清计数。
+  bool bonus_at_spawn{};  ///< 58(0) 清零历史时，区间按起点比较，到达仍用上一组时长。
   /// 按逻辑轨道合并同押组，holds_only 只保留 HOLD 面键。
   int Mask(bool holds_only = false) const;
   /// 只有全组都是连滑续点时才跳过普通判定。混合组同时参与连击和连滑计分。
@@ -208,13 +209,16 @@ class RhythmGame {
   /// 本轮判定对分轨歌声和后续口型的指令。空值表示原开关不变。
   std::optional<bool> VocalCommand() const { return vocal_command_; }
 
-  /// 整张谱面可参与普通判定的总组数，不计纯连滑续点。
+  /// 本局可参与普通判定的总组数，不计纯连滑续点与练习起点前的组。
   int JudgementCount() const { return judged_groups_; }
+
+  /// 从 DSC 零点计算的练习秒数。零代表从脚本开头播放，包括负时间预滚。
+  double PracticeStart() const { return practice_start_; }
 
   /// 接管谱面并计算参考分。难度钳至 0–3，同押超过四键时拒绝构造。
   /// on_practice 是独立模式。保险开关只允许生命耗尽后继续演奏，不能变更模式。
   RhythmGame(RhythmChart chart, int difficulty, bool on_practice,
-             bool insurance = false);
+             bool insurance = false, double practice_start = 0.);
   /// 实时演奏每轮采样一次，time 为歌曲时钟，dt 为有效推进秒数，offset_ms 为两项校准之和。
   /// 只判当前队首组。新目标读取校准，已在途的目标保留自己的倒计时。
   void AdvanceFrame(double time, float dt, const RhythmInputFrame& input,
@@ -305,6 +309,7 @@ class RhythmGame {
   // 允许测试直接注入无法通过物理键构造的判定，例如占满面键的四押 WRONG。
   friend struct RhythmScoreProbe;
   std::optional<ScoreSnapshot> frozen_score_;
+  double practice_start_{};
   int difficulty_, judged_groups_{}, border_combo_{}, border_section_{};
   int section_count_{}, chain_count_{}, keys_{};
   int sustained_{}, armed_{}, hold_points_{}, worst_ = -1, slide_fallback_ = 8;

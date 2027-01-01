@@ -9,6 +9,7 @@
 #include "animation/motion.h"
 #include "animation/rig_math.h"
 #include "physics/opd.h"
+#include "physics/osage_motion.h"
 #include "physics/physics.h"
 #include "physics/solver_common.h"
 
@@ -37,7 +38,8 @@ struct Grid {
   struct Joint {
     std::string name;
     float weight;
-    Mat inv;
+    Mat inv{};
+    Mat bind = Inverse(inv);  // 静止矩阵只需在装载时反解一次。
   };
 
   struct Point {
@@ -51,6 +53,7 @@ struct Grid {
   int track_offset{};
   std::size_t source{};
   std::string name;
+  OsageMotion::Follow::Group follow_group = OsageMotion::Follow::kOther;
   bool seam{};
   Settings settings;
   std::vector<Point> points;
@@ -129,7 +132,7 @@ struct Grid {
   // 首行固定。从第一个穿入点往下试算整列，避免单独挪动某个点后拉长下一段。
   // 任何一段出现新的穿入、过度拉伸或反折都放弃整列，保留原始姿态。
   void FitColumn(int c, const Stage* stage, float ground,
-                 std::span<const physics_detail::Collider> contacts);
+                 const physics_detail::ClothContact& contact);
   // 按显示时刻恢复布点并转换回模型空间。子帧 OPD 直接采样，不覆盖固定步状态。
   void Draw(const GridState& grid, const Frame& input, PhysicsPose& skin,
             const Mat& inv, float fraction, const Recording& recording,

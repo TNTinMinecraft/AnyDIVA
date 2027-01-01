@@ -6,8 +6,10 @@
 #include <future>
 #include <map>
 #include <optional>
+#include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "actors/props.h"
 #include "app/load_cancel.h"
@@ -66,10 +68,12 @@ struct Cue {
 // 同一包可对应多条 CHANGE_FIELD 或多个舞台别名。切包才重置舞台局部时钟。
 // 表中没有可读取文件的场次沿用前一个可解析舞台，原始缺失记录仍由审计保留。
 std::vector<Cue> ResolveCuts(const Rom& rom, const Song& song,
-                             const ChartTimeline& timeline) {
+                             const ChartTimeline& timeline,
+                             std::vector<std::string_view>& field_names) {
   std::vector<Cue> cuts;
   std::map<std::string, std::filesystem::path> paths;
   std::map<std::filesystem::path, std::string> aliases;
+  std::string_view active;
   auto add = [&](double t, int field) {
     auto it = song.fields.find(field);
     if (it == song.fields.end() || it->second.empty())
@@ -79,6 +83,7 @@ std::vector<Cue> ResolveCuts(const Rom& rom, const Song& song,
       path->second = rom.StagePath(it->second);
     if (path->second.empty())
       return;
+    active = it->second;
     const auto& stage =
         aliases.try_emplace(path->second, it->second).first->second;
     if (cuts.empty() || cuts.back().stage != stage) {
@@ -86,8 +91,12 @@ std::vector<Cue> ResolveCuts(const Rom& rom, const Song& song,
       cuts.push_back({t, stage, info ? info->monitor_texture_id : -1});
     }
   };
-  for (const auto& cue : timeline.fields)
+  // 247DF6 按场次的舞台 ID 选槽。保留实际名称，归档别名只用于复用资源。
+  field_names.reserve(timeline.fields.size());
+  for (const auto& cue : timeline.fields) {
     add(cue.time, cue.index);
+    field_names.push_back(active);
+  }
   if (cuts.empty()) {
     for (const auto& [field, stage] : song.fields) {
       add(0, field);
@@ -100,6 +109,7 @@ std::vector<Cue> ResolveCuts(const Rom& rom, const Song& song,
 
 struct Entry {
   StageFrame frame;
+  std::string_view sampled_name;
   Cost cost;
   std::uint64_t used;
 };
@@ -121,6 +131,7 @@ struct Stages::State {
   const ChartTimeline& timeline;
   const CastEffects effects;
   const StageFormats formats;
+  std::vector<std::string_view> field_names;  // 借用 song，与 timeline.fields 同序。
   const std::vector<Cue> cuts;
   const bool has_monitors;
   const FrameSizes capture_sizes;
@@ -148,7 +159,7 @@ struct Stages::State {
         timeline(tl),
         effects(selected ? *selected : CastEffects(r, s, {})),
         formats(supported),
-        cuts(ResolveCuts(r, s, tl)),
+        cuts(ResolveCuts(r, s, tl, field_names)),
         has_monitors(!scene_detail::DeclaredMonitors(r, s).empty()),
         capture_sizes(ReadCaptureSizes(r, s, stop)) {}
 
@@ -309,16 +320,15 @@ struct Stages::State {
   }
 
   // 仍在读取或加载失败时，只复用上次成功采样的画面，不能把新舞台的时间轴套到旧舞台。
-  StageFrame* Previous(bool sync) {
+  Entry* Previous(bool sync) {
     if (sync || current.empty())
       return nullptr;
     auto it = cache.find(current);
-    return it == cache.end() ? nullptr : &it->second.frame;
+    return it == cache.end() ? nullptr : &it->second;
   }
 
   // 更新场次和动画。局部时间由最近一次切包决定，同包内场次事件仍按原始时间线切换。
-  StageFrame* Activate(const Cue& cut, double seconds,
-                       const std::string* next) {
+  Entry* Activate(const Cue& cut, double seconds, const std::string* next) {
     auto& active = cache.at(cut.stage);
     current = cut.stage;
     active.used = ++clock;
@@ -326,7 +336,7 @@ struct Stages::State {
       Request(*next);
     auto& frame = active.frame;
     if (frame.sampled_at == seconds)
-      return &frame;
+      return &active;
     const auto& fields = timeline.fields;
     auto f = std::upper_bound(
         fields.begin(), fields.end(), seconds,
@@ -334,8 +344,13 @@ struct Stages::State {
     int field = f == fields.begin() ? 0 : (f - 1)->index;
     frame.scene.Sample(field, std::max(0., seconds - cut.time), seconds,
                        &playback);
+    active.sampled_name = f == fields.begin()
+                              ? std::string_view{}
+                              : field_names[f - fields.begin() - 1];
+    if (active.sampled_name.empty())
+      active.sampled_name = cut.stage;
     frame.sampled_at = seconds;
-    return &frame;
+    return &active;
   }
 };
 
@@ -483,11 +498,11 @@ StageFrame* Stages::Sample(double seconds, bool sync,
   error.clear();
   if (auto failure = s.failures.find(need); failure != s.failures.end())
     error = need + " " + failure->second;
-  auto* frame = s.cache.contains(need)
+  auto* entry = s.cache.contains(need)
                     ? s.Activate(*cut, seconds, sync ? nullptr : next)
                     : s.Previous(sync);
-  name = frame ? s.current : std::string{};
-  return frame;
+  name = entry ? entry->sampled_name : std::string_view{};
+  return entry ? &entry->frame : nullptr;
 }
 
 }  // namespace anydiva

@@ -226,7 +226,8 @@ void Playback(const Rom& rom, Trace& trace, int pv, int slot,
     if (!player.Sample(t))
       return false;
     frame.model = player.model;
-    frame.wind = wind.Sample(timeline, slot, t);
+    frame.wind = wind.Sample(timeline, t);
+    frame.wind_scale = timeline.WindScale(slot, t);
     frame.layers = player.layers;
     for (int i = 0; i < 201; ++i) {
       frame.joints[names[i]] = player.world[i];
@@ -240,8 +241,7 @@ void Playback(const Rom& rom, Trace& trace, int pv, int slot,
     PhysicsFrame frame;
     Require(history(t, frame),
             "Hidden performer at tick " + std::to_string(tick));
-    solver.Sample(t, frame.skin, frame.model, frame.wind, history,
-                  &frame.joints, frame.layers);
+    solver.Sample(t, frame, history);
     solver.Inspect(frame, report);
     Require(report.links.size() == links && report.points.size() == grid_points,
             "Changed topology for " + set);

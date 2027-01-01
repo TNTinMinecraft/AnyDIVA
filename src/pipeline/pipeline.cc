@@ -61,21 +61,24 @@ void Pipeline::Configure(const std::string& omit, bool overview,
   }
 }
 
+void Pipeline::SetInspectorVisible(bool visible) {
+  p_->inspecting = visible;
+}
+
 void Pipeline::ResetExposure() {
   p_->exposure_history.valid = false;
   p_->shadow_anchor.count = 0;
 }
 
 void Pipeline::ResetFrame() {
+  p_->inspecting = false;
   p_->queued_photos = 0;
   p_->prefetched_particle = false;
   p_->video = p_->stage_movie = nullptr;
   p_->sprite_background = BGFX_INVALID_HANDLE;
   p_->variants.clear();
-  if (!p_->target[kPresent].name)
-    p_->exposure_history.valid = false;
-  // 延迟到 Render 看到当前镜头类型后再决定是否丢弃测光历史。
-  p_->missing_present = !p_->target[kPresent].name;
+  // 此时还不知道下一次主视口绘制的镜头类型。
+  p_->exposure_history.missing_present = !p_->target[kPresent].name;
   for (auto& t : p_->target) {
     t.draws = 0;
     t.name = nullptr;
@@ -92,9 +95,7 @@ SceneMatrix Pipeline::Render(int w, int h, int msaa, double time,
                              TextureId white, SceneFx* fx, bool edit_camera,
                              int camera_cue) {
   p_->camera_cue = camera_cue;
-  if (p_->missing_present && !edit_camera)
-    p_->exposure_history.valid = false;
-  p_->missing_present = false;
+  p_->exposure_history.BeginView(edit_camera, p_->photo_slot >= 0);
   p_->Resize(w, h, msaa);
   const auto aligned = RasterProjection(projection, p_->w, p_->h);
   const float* proj = aligned.data();

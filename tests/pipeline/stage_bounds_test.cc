@@ -122,6 +122,39 @@ void CheckBlendOrder() {
           "blend stable back to front");
 }
 
+/// 同一 DSC 透明度桶内，前两列保序，只有混合列按远近排。更高的桶先于全部三列。
+void CheckFadeOrder() {
+  using pipeline_detail::BlendOrder;
+  using Source = BlendOrder::Source;
+  for (int mode : {0, 1, 2}) {
+    const auto layer = [mode](size_t id, float z, float alpha, bool cutout,
+                              bool blend) {
+      SceneBatch batch;
+      batch.additive = blend;
+      batch.alpha_order = AlphaOrder::ForBatch(alpha, mode, cutout, blend);
+      Require(BlendOrder::SortSource(true, batch) ==
+                  (blend ? Source::kVertices : Source::kSubmission),
+              "unnecessary vertex scan or missing depth sort");
+      // 近处网格跨过眼平面，远处网格使用加色混合。两者都按中心视深排序。
+      const StageBounds box{{0, 0, z}, {0, 0, z == -2 ? 12.f : .5f}, true};
+      const auto key = BlendOrder::ForInstance(kIdentity.data(), kIdentity, box,
+                                               true, batch, id);
+      Require(!blend || key.depth == -z, "DSC sorting biased by mesh extent");
+      return key;
+    };
+    // .5 与 .501 都截断到 127。每列都先提交近处物体，混合列的两个远物体同深。
+    std::array order{
+        layer(0, -2, .5f, false, true),   layer(1, -2, .5f, true, false),
+        layer(2, -2, .5f, false, false),  layer(3, -9, .501f, false, true),
+        layer(4, -9, .501f, true, false), layer(5, -9, .501f, false, false),
+        layer(6, -9, .5f, false, true),   layer(7, -1, .75f, false, true)};
+    std::sort(order.begin(), order.end());
+    constexpr std::array<size_t, 8> expected{7, 2, 5, 1, 4, 3, 6, 0};
+    for (size_t i = 0; i < order.size(); ++i)
+      Require(order[i].index == expected[i], "DSC fade sorting within bucket");
+  }
+}
+
 /// 抓帧 12649 的玻璃先于跨眼平面的前景提交。普通队列只比较变换后的球心，
 /// 即使包围盒跨视点或球心在眼后，也不能以可见远界替代带符号深度。
 void CheckCrossingSurfaces() {
@@ -135,6 +168,8 @@ void CheckCrossingSurfaces() {
                                    batch, 0);
   };
   batch.stage_blend = StageBlendBounds{glass.center};
+  Require(BlendOrder::SortSource(false, batch) == BlendOrder::Source::kSphere,
+          "stage sphere should not scan transformed vertices");
   const auto pane = order(glass);
   batch.stage_blend = StageBlendBounds{foreground.center};
   const auto surface = order(foreground);
@@ -206,6 +241,7 @@ int main() {
   try {
     CheckBatches();
     CheckBlendOrder();
+    CheckFadeOrder();
     CheckCrossingSurfaces();
     CheckRadiusQueue();
     CheckScreenOrder();

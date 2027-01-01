@@ -12,6 +12,7 @@
 
 #include "debug/debug_dsc.h"
 #include "debug/debug_timeline.h"
+#include "debug/frame_rate.h"
 #include "debug/rig_debug.h"
 #include "pipeline/render.h"
 
@@ -41,6 +42,8 @@ struct PlaybackDebug {
                                draw_aet = true, draw_monitor = true;
   bool show_fps = true, show_events = true, show_clock = true;
   bool record = true;
+  bool show_dashboard{};
+  FrameRate frame_rate;
   DebugTimeline navigation;
   DscInspector dsc;
   RigDebug rig;
@@ -71,7 +74,7 @@ struct PlaybackDebug {
   double working_set{};
   uint32_t memory_tick{};
 
-  /// 在 MV 播放画布上绘制调试上下文页签。返回 false 时调用方仍需配对 ImGui::End。
+  /// 打开标准调试窗口。折叠时返回 false，调用方仍需配对 ImGui::End。
   bool begin(bool& open);
   /// 暂停和风格切换由 Show 执行，确保按钮和快捷键走同一套时钟、测光和舞台重置逻辑。
   enum class Action { kNone, kPause, kStyle };
@@ -96,7 +99,9 @@ struct PlaybackDebug {
   /// 使用主画面视口绘制时钟、骨架、碰撞体和像素放大镜。panels 为 F7 面板状态。
   void Screen(double t, const Actors* actors, Renderer& renderer, bool panels);
   /// 绘制采样曲线和导出按钮。导出失败不会打断正在播放的曲目。
-  void Performance(const std::filesystem::path& directory, int pv);
+  void Performance(const std::filesystem::path& directory, int pv, bool mv);
+  /// 只在 MV 中绘制，不占用输入也不受调试窗口、录制或 F7 控制。
+  void Dashboard() const;
   /// 写入与截图同名的 CSV。打开、写入或关闭失败时抛出，由截帧调用方处理。
   void Save(const std::filesystem::path& file) const;
   /// 显示视点、目标、投影参数和矩阵。fixed 与播放快捷键共用状态。
@@ -115,6 +120,8 @@ struct PlaybackDebug {
   void Position(double t, double duration, double& target);
 
  private:
+  int positioned_dock_{};
+  ImVec2 last_display_{};
   bool overlay_only_{}, magnifier_only_{};
   int right_overlay_frame_ =
       -1;  // 仅本帧有效。关闭调试页后叠加会自动回到左边。

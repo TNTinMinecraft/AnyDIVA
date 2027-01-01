@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -12,6 +13,7 @@
 
 #include "physics/osage_rotation.h"
 #include "physics/solver_internal.h"
+#include "resources/dsc.h"
 
 namespace anydiva::rig {
 namespace {
@@ -290,6 +292,86 @@ struct OsageFixture {
     }
   }
 
+  // 沿用 591D20 的父子依赖，显示补偿只检查直接挂接。OPD 与碰撞档可以同秒切换。
+  void DisplayAttachments() {
+    const auto seed = sim.chains.front();
+    sim.chains.assign(5, seed);
+    sim.scratch.resize(5);
+    sim.levels.clear();
+    sim.hair_levels.clear();
+    for (int i = 0; i < 5; ++i) {
+      auto& c = sim.chains[i];
+      c.first = i;
+      c.nodes[0].name = "bone" + std::to_string(i);
+      c.nodes[0].rest = Identity();
+      c.name = "end" + std::to_string(i);
+      c.anchor = "anchor";
+    }
+    sim.chains[1].anchor = "bone0";
+    sim.chains[3].anchor = "end0";
+    sim.chains[4].anchor = "bone1";
+    sim.Resolve();
+    sim.ClearState();
+    Check(sim.child_chains[0] == std::vector<int>{1, 3} &&
+              sim.child_chains[1] == std::vector<int>{4},
+          "Wrong direct attachment order");
+    sim.scratch[0].world = Identity();
+    sim.scratch[0].span = .04f;
+    sim.display_frames = {Translate({.005f, 0, 0})};
+    sim.chains[2].recorded = sim.chains[4].recorded = true;
+    Check(sim.KeepsAttachments(0), "Unrelated OPD blocked root correction");
+    for (int i : {1, 3}) {
+      sim.chains[i].recorded = true;
+      Check(!sim.KeepsAttachments(0), "Missed direct OPD attachment");
+      sim.chains[i].recorded = false;
+    }
+    auto& profile = sim.chain_profiles.emplace_back();
+    profile.emplace_back(3, sim.chains[3]);
+    profile[0].second.settings.bodies.push_back(
+        {1, "socket", {}, {}, {}, .01f, 1.f});
+    sim.current.bindings = {1};
+    sim.InstallBindings();
+    sim.body_joints["socket"] = Translate({.022f, 0, 0});
+    Check(!sim.KeepsAttachments(0), "Ignored child profile collision");
+    sim.body_joints["socket"] = Translate({-.022f, 0, 0});
+    Check(sim.KeepsAttachments(0), "Reused stale child collision pose");
+    sim.body_joints["socket"] = Translate({.022f, 0, 0});
+    sim.current.bindings = {0};
+    sim.InstallBindings();
+    Check(sim.KeepsAttachments(0), "Retained inactive child profile");
+
+    // 4801C3 用静止长度推进尾骨。转动 0.05 弧度时尾骨约移 2 毫米，
+    // 若误用压缩后的粒子长度，位移只剩 0.2 毫米，会漏过 OPD 保护。
+    sim.scratch[0].span = .004f;
+    sim.display_frames[0] = RotZ(.05f);
+    sim.chains[1].recorded = true;
+    Check(sim.KeepsAttachments(0), "Rotation displaced joint origin");
+    sim.chains[3].recorded = true;
+    Check(!sim.KeepsAttachments(0), "End attachment used particle span");
+  }
+
+  // 首节脱离球体后，锁定角度的第二节会跟着转动。若因此压入另一球体，
+  // 仍要和原始端点比较，不能拿转动后的初始接触深度作为基准。
+  void DisplayContact() {
+    auto& c = sim.chains.front();
+    c.nodes.resize(2, c.nodes.front());
+    c.nodes[1].limits = {};
+    Reset(0);
+    sim.scratch[0].world = Identity();
+    sim.scratch[1].world = Translate({.04f, 0, 0});
+    sim.scratch[0].span = sim.scratch[1].span = .04f;
+    c.settings.shapes.emplace_back(1, Vec{.04f, .017f, 0}, Vec{}, .01f);
+    Check(sim.TryDisplayChain(0, Identity(), false, false),
+          "Rejected clear display correction");
+    const Vec tip = Pos(Shifted(sim.display_frames[1], .04f));
+    Check(tip.y < -.005f, "Display correction missed locked child");
+    c.settings.shapes.emplace_back(1, Vec{.08f, -.022f, 0}, Vec{}, .01f);
+    Check(!sim.TryDisplayChain(0, Identity(), false, false),
+          "Display correction introduced a new contact");
+    CheckNear(sim.current.particles[1].tip, {.08f, 0, 0},
+              "Display correction modified fixed-step state");
+  }
+
   // 47EC20 使用真实挂点恢复位置和速度。父段在当前步转向后，子链必须等父段
   // 写骨，再按新的段末矩阵还原，不能对整组预先套用头骨位移。
   void RestoreHierarchy() {
@@ -486,6 +568,34 @@ struct OsageFixture {
     }
   }
 
+  // 经真实 DSC 投影和舞台装载传入复位键。同刻先写倍率再撤销，下一拍继续跟随动作。
+  void ScriptReset() {
+    std::vector<std::uint8_t> bytes;
+    for (int word : {0x16030121, 1, 0, 25, 70, 0, 0, 0, 1, 100000,
+                     70, 0, 0, 500, 70, 0, 0, -1, 0})
+      for (int bit = 0; bit < 32; bit += 8)
+        bytes.push_back(std::uint8_t(std::uint32_t(word) >> bit));
+    const auto timeline = ChartTimeline::Project(DscScript::Decode(bytes));
+    Physics player;
+    player.impl_ = std::make_unique<Physics::Impl>();
+    player.LoadStage(Rom{}, Song{}, timeline);
+    auto& state = *player.impl_;
+    state.current.tick = 60;
+    Check(timeline.OsageStep(0, 1) == 1 &&
+              state.StepScale({skin, model, {}, nullptr, {}}) == 1,
+          "Reset without a motion layer must use the base step");
+    state.active = &state.presets["test"];
+    auto& layer = layers.emplace_back();
+    const Frame input{skin, model, {}, nullptr, layers};
+    layer.rate = .75f;
+    Check(state.StepScale(input) == .75f, "DSC reset lost the motion rate");
+    ++state.current.tick;
+    layer.rate = .25f;
+    Check(state.StepScale(input) == .25f, "DSC reset froze the prior rate");
+    state.current.tick = 59;
+    Check(state.StepScale(input) == 0, "Zero step treated as a reset");
+  }
+
   // 零步长保持惯性。动作混合强制一个整步，合并分支只允许一次碰撞和一次积分。
   void Timing() {
     auto& c = sim.chains.front();
@@ -553,10 +663,13 @@ struct OsageFixture {
 // 可选参数指向本机逆向参考目录。无 ROM 环境仍检查阶段调度、跟随与恢复。
 int main(int argc, char** argv) try {
   using anydiva::rig::OsageFixture;
+  OsageFixture{}.ScriptReset();
   OsageFixture{}.Timing();
   OsageFixture{}.MergedArmContacts();
   OsageFixture{}.ReverseProjection();
   OsageFixture{}.Follow();
+  OsageFixture{}.DisplayAttachments();
+  OsageFixture{}.DisplayContact();
   OsageFixture{}.RestoreHierarchy();
   OsageFixture{}.RecoveryStep();
   OsageFixture{}.RecoveryFeedback();

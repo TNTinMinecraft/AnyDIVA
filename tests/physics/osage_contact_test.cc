@@ -1,9 +1,14 @@
 #include "physics/osage_contact.h"
 
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+
+#include "physics/cloth.h"
 
 namespace {
 using namespace anydiva::rig;
@@ -17,6 +22,136 @@ void Require(bool ok, const char* message) {
 // 参考数据来自 physics/collision 下的单精度算例，允许不同编译器的末位舍入。
 bool Near(Vec actual, Vec expected) {
   return Length2(actual - expected) < 4.e-10f;
+}
+
+// SKP 的根参数由 OSG 和 CLS 共用。检查不完整的键对、逐点覆盖及重新绑定。
+void CheckParameters() {
+  constexpr float rad = kPi / 180.f;
+  Parameters params;
+  auto& data = params.data;
+  data["test_c_opa.root.rot_y"] = "30";
+  data["test_c_opa.root.init_rot_z"] = "45";
+  data["test_c_opa.root.hinge_y"] = "10";
+  Settings cloth{};
+  cloth.Read(params, "test_c_opa", 0);
+  Require(cloth.wind == .5f && cloth.air == .5f &&
+              Near(cloth.angles, {}) && Near(cloth.initial, {}) &&
+              cloth.hinge_y == 90 * rad && cloth.hinge_z == 90 * rad,
+          "SKP defaults or incomplete root pair");
+
+  data["test_c_opa.root.air_res"] = "-0.1";
+  data["test_c_opa.root.wind_afc"] = "1";
+  data["test_c_opa.root.rot_z"] = "0";
+  data["test_c_opa.root.init_rot_y"] = "-60";
+  data["test_c_opa.root.hinge_z"] = "30";
+  data["test_c_opa.root.coli_r"] = "0.05";
+  data["test_c_opa.root.coli_type"] = "-1";
+  data["test_c_opa.root.coli.length"] = "14";
+  for (int i = 0; i < 14; ++i)
+    data["test_c_opa.root.coli." + std::to_string(i) + ".type"] = "1";
+  data["test_c_opa.node.length"] = "2";
+  data["test_c_opa.node.0.hinge_ymin"] = "-180";
+  data["test_c_opa.node.0.hinge_zmax"] = "190";
+  data["test_c_opa.node.1.hinge_zmin"] = "20";
+  data["test_c_opa.node.1.hinge_zmax"] = "-5";
+  data["test_c_opa.node.1.coli_r"] = "0";
+  data["test_c_opa.node.1.weight"] = "3";
+  Chain chain{};
+  chain.external = "test_c_opa";
+  chain.nodes.resize(2);
+  for (auto& n : chain.nodes)
+    n.rest = n.rotation = Identity();
+  chain.Prepare(Identity(), params);
+  const auto& cfg = chain.settings;
+  Require(cfg.air == -.1f && cfg.wind == 0 && cfg.bodies.size() == 12 &&
+              osage::Adjacent(cfg.collision, 0) &&
+              Near(cfg.angles, {0, 30 * rad, 0}) &&
+              Near(cfg.initial, {0, -60 * rad, 45 * rad}),
+          "SKP wind, signed collision mode, body count or rotation");
+  const auto& a = chain.nodes[0];
+  const auto& b = chain.nodes[1];
+  Require(a.radius == .05f && b.radius == 0 && b.weight == 3 &&
+              a.limits == Limits{-179 * rad, 10 * rad, -30 * rad, 179 * rad} &&
+              b.limits == Limits{-10 * rad, 10 * rad, 20 * rad, 20 * rad},
+          "Node radius or independent hinge bounds");
+  data["test_c_opa.node.length"] = "1";
+  data["test_c_opa.root.coli.length"] = "1";
+  data["test_c_opa.root.air_res"] = "1.2";
+  chain.Prepare(Identity(), params);
+  Require(cfg.air == .9f && cfg.bodies.size() == 1 && b.weight == 1 &&
+              b.radius == .05f && a.limits == b.limits &&
+              a.limits == Limits{-10 * rad, 10 * rad, -30 * rad, 30 * rad},
+          "Mismatched rows must keep the new root defaults");
+}
+
+// 两列单关节挂点，一列权重和为 0.5，另一列在 X 轴退化。经真实读取器和缓存往返。
+void CheckClothAnchors() {
+  std::array<std::uint8_t, 320> raw{};
+  auto word = [&](int at, std::uint32_t value) {
+    for (int i = 0; i < 4; ++i)
+      raw[at + i] = std::uint8_t(value >> (i * 8));
+  };
+  auto number = [&](int at, float f) {
+    word(at, std::bit_cast<std::uint32_t>(f));
+  };
+  word(0, 0x05062500);
+  word(4, 1);
+  word(12, 20);
+  constexpr int pins = 32, matrices = 240;
+  for (int i = 0; i < 4; ++i)
+    number(matrices + 20 * i, 1);
+  for (int i = 0; i < 2; ++i) {
+    word(pins + 104 * i + 40, 304 + 2 * i);
+    raw[304 + 2 * i] = std::uint8_t('a' + i);
+    number(pins + 104 * i + 44, i ? 1.f : .5f);
+  }
+  Grid grid{};
+  grid.width = 2;
+  grid.ReadAnchors(SkinReader({"", raw}), pins, matrices);
+  grid.drawn = {{0, 0, 0}, {1, 0, 0}, {0, -1, 0}, {1, -1, 0}};
+  grid.Prepare("probe/");
+  const Mat home = Identity();
+  const PhysicsPose skin{{"a", Translate({2, 0, 0})},
+                         {"b", Mul(Translate({1, 0, 0}), Scale({0, 1, 1}))}};
+  const Frame input{skin, home, {}, nullptr, {}};
+  GridState state{};
+  state.p = {{}, {}, {3, 2, 0}, {3, 2, 0}};
+  state.velocity = {{}, {}, {2, 1, 0}, {2, 1, 0}};
+  grid.Attach(input, state.p);
+  grid.Transport(state, home, true, false, 0);
+  Require(Near(Pos(state.anchors[0]), {1, 0, 0}) &&
+              Near(Axis(state.anchors[0]), {.5f, 0, 0}),
+          "Cloth normalized source weights");
+  grid.CacheLocal(state);
+  Require(Near(state.local_position[0], {2, 4, 0}) &&
+              Near(state.local_velocity[0], {4, 2, 0}),
+          "Cloth ignored homogeneous weight or translated velocity");
+  Require(Near(state.local_position[1], {1, 2, 0}) &&
+              Near(state.local_velocity[1], {0, 1, 0}),
+          "Singular cloth column lost its forward transform");
+  state.anchors[1][0] = std::numeric_limits<float>::denorm_min();
+  grid.CacheLocal(state);
+  Require(Near(state.local_position[1], {1, 2, 0}) &&
+              Near(state.local_velocity[1], {0, 1, 0}),
+          "Subnormal cloth determinant overflowed the inverse");
+}
+
+// 三组碰撞体同深时保留第一组，较深的后续命中则覆盖。各组直接借用原表。
+void CheckClothContacts() {
+  const std::array fixed{Collider(1, {-.5f, 0, 0}, {}, .75f)};
+  const std::array attached{Collider(1, {0, -.5f, 0}, {}, .75f)};
+  std::array body{Collider(1, {0, 0, -.5f}, {}, .75f)};
+  physics_detail::ClothContact contacts{body, .25f, fixed, attached};
+  Require(Near(contacts.Depth({}), {.5f, 0, 0}), "Fixed stage lost priority");
+  contacts.solids = {};
+  Require(Near(contacts.Depth({}), {0, .5f, 0}),
+          "Attached stage lost priority");
+  body[0].radius = 1.f;
+  Require(Near(contacts.Depth({}), {0, 0, .75f}), "Deeper body was skipped");
+  contacts.attached = {};
+  contacts.shapes = {};
+  Require(contacts.Empty() && Near(contacts.Depth({}), {}),
+          "Empty cloth batch retained a hit");
 }
 
 // 准备位置的顺序是步长、父段、关联限长。关联可把点再次拉出父段范围。
@@ -181,6 +316,9 @@ void CheckSegments() {
 }  // namespace
 
 int main() try {
+  CheckParameters();
+  CheckClothAnchors();
+  CheckClothContacts();
   CheckProjection();
   CheckFloor();
   CheckPointGeometry();

@@ -64,6 +64,84 @@ void Queue() {
   Require(stalled.next == 2 && stalled.counts[5] == 2, "second timeout");
 }
 
+// 起点前的组即使尚未到达也要跳过。同刻出现的组仍能正常派发。
+void PracticeStart() {
+  RhythmChart chart;
+  chart.music_start = 2.5;
+  chart.groups.assign(80, RhythmGroup{-1., -.4, {{0, 0}}});
+  chart.groups.push_back({-.50001, -.25, {{18, 0}}});
+  chart.groups.push_back({-.5, 0., {{1, 1}}});
+  chart.groups.push_back({0., .5, {{2, 2}}});
+  RhythmGame from_zero(chart, 1, true);
+  RhythmGame regular(chart, 1, false, true, 2.);
+  Require(!from_zero.next && !regular.next && !regular.PracticeStart() &&
+              regular.BranchGroup() == 80,
+          "default or insured round lost pre-roll");
+
+  RhythmGame game(std::move(chart), 1, true, false, 2.);
+  Require(game.next == 81 && game.PracticeStart() == 2. &&
+              game.JudgementCount() == 2 && !game.BranchGroup() &&
+              game.chart.groups.size() == 83 && game.history.empty(),
+          "practice start moved or counted earlier groups");
+  game.AdvanceFrame(-.5, .5f, {}, 16);
+  Require(game.ActiveSlots() == 1 && !game.DroppedTargets() &&
+              game.history.empty() && game.Active(81) && !game.Active(82),
+          "pre-music practice redispatched old targets");
+  game.AdvanceFrame(0., .5f, Press(2, 2), 16);
+  Require(game.next == 82 && game.Active(82) && !game.DroppedTargets() &&
+              game.counts[0] == 1 && game.counts[5] == 0 &&
+              game.history.front().first == 81,
+          "practice boundary or next note skipped");
+  game.AdvanceFrame(.5, .01f, Press(4, 4), 16);
+  game.Finish();
+  Require(game.counts[0] == 2 && game.Accuracy() == 100. && !game.VpGrade(),
+          "practice result includes skipped notes");
+
+  RhythmGame after(std::move(game.chart), 1, true, false, 3.);
+  after.AdvanceFrame(3., .01f, {});
+  after.Finish();
+  Require(!after.JudgementCount() && !after.counts[5] && !after.score,
+          "empty practice tail generated misses");
+
+  RhythmChart chain;
+  chain.groups = {{1., 2., {{15, 4}}, true},
+                  {2., 3., {{15, 4}}, false, true},
+                  {2.1, 3.1, {{15, 4}}, false, true, true},
+                  {3., 4., {{16, 5}}, true},
+                  {3.1, 4.1, {{16, 5}}, false, true, true}};
+  RhythmGame mid(chain, 1, true, false, 2.);
+  RhythmGame head(chain, 1, true, false, 3.);
+  mid.AdvanceFrame(2.1, .01f, {});
+  Require(mid.next == 3 && !mid.ActiveSlots() && mid.reference_score == 1000 &&
+              head.next == 3 && head.reference_score == mid.reference_score,
+          "orphan slide points counted or next head dropped");
+  chain.groups[1].notes.push_back({0, 0});
+  RhythmGame mixed(std::move(chain), 1, true, false, 2.);
+  Require(mixed.next == 1, "practice discarded a mixed group");
+}
+
+// chart-seek.csv 的脚本时钟与原始组号。测试仅依赖本机已有 DSC。
+void PracticeScripts(const fs::path& root) {
+  const auto check = [&](const char* file, double start, std::size_t prior,
+                         int next_tick) {
+    auto chart = RhythmChart::Read(DscScript::Load(root / "script" / file));
+    RhythmGame game(std::move(chart), 0, true, false, start);
+    const auto& groups = game.chart.groups;
+    Require(game.next == prior && game.next < groups.size() &&
+                std::lround((groups[game.next].spawn + game.chart.music_start) *
+                            1e5) == next_tick,
+            std::string("practice TIME boundary: ") + file);
+  };
+  check("pv_001_easy.dsc", 13., 2, 1303224);
+  check("pv_001_easy.dsc", 12.00366, 0, 1200366);
+  check("pv_043_hard.dsc", 3., 5, 355441);
+  check("pv_081_extreme.dsc", 2., 1, 224793);
+  check("pv_832_easy.dsc", 2., 3, 298294);
+  check("pv_832_easy.dsc", 1.10794, 0, 110794);
+  // 本机链滑截面。18 秒的下一组是续点，直到第 47 组才出现新目标。
+  check("pv_001_extreme_1.dsc", 18., 46, 1886081);
+}
+
 // 26E925 与 105216DE 分别限制活动成员和推进原始组序号。构造一个只剩
 // 一槽的双押，再跨两个溢出组，验证 HUD、收尾和离线回放不会误用同一序号。
 void SlotBoundary() {
@@ -570,6 +648,7 @@ int main(int argc, char** argv) {
       return 0;
     }
     Queue();
+    PracticeStart();
     SlotBoundary();
     TimingAndScore();
     ChainTimeout();
@@ -577,6 +656,7 @@ int main(int argc, char** argv) {
       fs::path root(argv[1]);
       if (!fs::is_directory(root / "script"))
         root /= "rom";
+      PracticeScripts(root);
       SameDirection(root);
       OppositeDirections(root);
       ChainRelease(root);

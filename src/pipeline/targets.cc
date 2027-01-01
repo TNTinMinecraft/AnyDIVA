@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <cstring>
 #include <stdexcept>
 
 #include "pipeline/state.h"
@@ -31,16 +30,35 @@ struct Attachments {
 };
 }  // namespace
 
+ScreenTriangle::ScreenTriangle() {
+  bgfx::VertexLayout layout;
+  layout.begin()
+      .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+      .end();
+  const bool flip = bgfx::getCaps()->originBottomLeft;
+  const float v0 = flip ? 0.f : 1.f, v1 = flip ? 2.f : -1.f;
+  const float vertices[][5] = {
+      {-1, -1, 0, 0, v0}, {3, -1, 0, 2, v0}, {-1, 3, 0, 0, v1}};
+  handle = bgfx::createVertexBuffer(bgfx::copy(vertices, sizeof(vertices)),
+                                    layout);
+  if (!bgfx::isValid(handle))
+    throw std::runtime_error("Screen triangle allocation failed");
+}
+
 void Target::Clear() noexcept {
   if (bgfx::isValid(fb))
     bgfx::destroy(fb);
   fb = BGFX_INVALID_HANDLE;
   tex = aux = depth = BGFX_INVALID_HANDLE;
+  borrowed = false;
 }
 
 void Target::Create(View id, int w, int h, Format::Enum format, bool z,
                     int samples, Target* shared) {
-  if (width != w || height != h)
+  // 切换抗锯齿或预览通道时，即使尺寸未变也可能需要保留独立纹理。
+  if (width != w || height != h || borrowed != bool(shared) ||
+      (shared && tex.idx != shared->tex.idx))
     Clear();
   width = w;
   height = h;
@@ -56,11 +74,12 @@ void Target::Create(View id, int w, int h, Format::Enum format, bool z,
   TextureId depth_buffer = BGFX_INVALID_HANDLE;
   if (shared) {
     primary = shared->tex;
-    // MM 的合成 draw 仅有主颜色附件，不清除、不测试、也不覆盖旧深度。
+    // MM 轮廓合成只写颜色。MLAA 的边缘目标本身也没有深度附件。
     if (id != kOutline)
       depth_buffer = shared->depth;
-    const TextureId borrowed[]{primary, depth_buffer};
-    fb = bgfx::createFrameBuffer(id == kOutline ? 1 : 2, borrowed, false);
+    const TextureId attachments[]{primary, depth_buffer};
+    fb = bgfx::createFrameBuffer(bgfx::isValid(depth_buffer) ? 2 : 1,
+                                 attachments, false);
   } else {
     primary = owned.Add(w, h, format, flags, name);
     if (id == kOpaque)
@@ -75,6 +94,7 @@ void Target::Create(View id, int w, int h, Format::Enum format, bool z,
   tex = primary;
   aux = normals;
   depth = depth_buffer;
+  borrowed = shared != nullptr;
   bgfx::setName(fb, name);
 }
 }  // namespace anydiva::pipeline_detail
@@ -103,10 +123,6 @@ Pipeline::Impl::Impl() {
        !(caps->formats[Format::D32F] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER)))
     throw std::runtime_error(
         "The scene requires RGBA16F MRT and D32F render targets");
-  layout.begin()
-      .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
-      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
-      .end();
   const uint8_t blank[] = {0, 0, 0, 255};
   black.Update(1, 1, blank);
   lut = bgfx::createTexture2D(512, 1, false, 1, Format::RG16F, kClampUv);
@@ -161,6 +177,7 @@ void Pipeline::Impl::Resize(int width, int height, int samples) {
   requested = msaa = samples;
   held_pixel = false;
   exposure_history.valid = false;
+  averaged_history = kCount;
   auto formats = bgfx::getCaps()->formats;
   auto support = formats[Format::RGBA16F] & formats[Format::D32F];
   if (msaa == 4 && !(support & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA_X4))
@@ -181,9 +198,17 @@ void Pipeline::Impl::Prepare(View id, const char* name, int width, int height,
   auto& t = target[id];
   t.name = name;
   const bool shared = SharesSceneColor(id);
+  // 首先把 SSS 颜色复制到 kScatterCopy，之后主场景才会覆盖这两张纹理。
+  // 当前饰件的两套裁剪规则仍有差异，主场景保留自己的深度清除。
+  Target* owner = nullptr;
+  if (shared || (id == kScatter &&
+                 ReuseScatter(msaa, inspecting, overview, selected)))
+    owner = &target[kOpaque];
+  else if (id == kResolve && ReuseEdges(opt.aa, inspecting, overview, selected))
+    owner = &target[kEdges];
   const int samples = UsesSceneSamples(id) ? msaa : 1;
   t.Create(id, std::max(1, width), std::max(1, height), format, z, samples,
-           shared ? &target[kOpaque] : nullptr);
+           owner);
   bgfx::setViewName(id, name);
   bgfx::setViewFrameBuffer(id, t.fb);
   bgfx::setViewRect(id, id == kPresent ? x : 0, id == kPresent ? y : 0, t.width,
@@ -206,21 +231,8 @@ void Pipeline::Impl::Submit(View id, const Program& program, uint64_t state) {
 
 void Pipeline::Impl::Quad(View id, const Program& program, TextureId input,
                           const V& op, int fade_bucket) {
-  // The triangle maps pixel centers to texel centers, including GL's bottom-left origin.
-  float v0 = flip ? 0.f : 1.f, v1 = flip ? 2.f : -1.f;
-  const QuadVertex verts[] = {
-      {-1, -1, 0, 0, v0}, {3, -1, 0, 2, v0}, {-1, 3, 0, 0, v1}};
-  bgfx::TransientVertexBuffer vb;
-  bgfx::allocTransientVertexBuffer(&vb, 3, layout);
-  std::memcpy(vb.data, verts, sizeof(verts));
-  bgfx::setVertexBuffer(0, &vb);
-  const bool reduction = id >= kHalf && id <= kMeasure;
-  const bool bloom = id >= kCone && id <= kBloomComposite;
-  const bool probe = id == kFaceProbeA || id == kFaceProbeB;
-  const auto sample = id == kTone || probe ? kClampUv | BGFX_SAMPLER_POINT
-                      : reduction || bloom ? kBlackBorder
-                                           : kClampUv;
-  source.Bind(0, input, sample);
+  bgfx::setVertexBuffer(0, screen_triangle.handle);
+  source.Bind(0, input, SourceSampler(id, opt.aa));
   operation.Set(op);
   if (fade_bucket >= 0) {
     // 原版 transparency.frag 输出 base + (layer - base) * opacity。

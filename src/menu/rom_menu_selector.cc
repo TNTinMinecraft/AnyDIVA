@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <stdexcept>
 #include <string>
@@ -568,17 +569,20 @@ void RomMenu::State::DrawStartSettings(AnimationBook& book, MenuOverlay& ui,
     return enabled && ui.Hit(p, 532, 50) ? (ui.mouse_x < divider ? -1 : 1) : 0;
   };
   const auto& labels = locale_.Labels();
-  // 0x2e–0x37 与 0x3b–0x3c 来自各语言 lang2/str_array.bin。
+  // 0x2e–0x37、0x3b–0x3d、0x62–0x63 来自各语言 lang2/str_array.bin。
   // 焦点、灰态和实际按键共用 SettingAt / SettingEnabled，不能只把文字换成灰色。
   auto toggle = [&](bool on) {
     return option_text_.Lookup(on ? 0x32 : 0x33, on ? "ON" : "OFF");
   };
+  const auto selection =
+      registering_ ? registration_ : library_.Selection(StartMode());
   for (int id = 1; id <= 3; ++id) {
     const auto item = SettingAt(id);
     const bool enabled = SettingEnabled(item);
     std::string_view title;
     std::string_view value;
     std::string vocal;
+    char timestamp[24];
     switch (item) {
       case Setting::kNoFail:
         title = option_text_.Lookup(0x35, labels.no_fail);
@@ -592,9 +596,17 @@ void RomMenu::State::DrawStartSettings(AnimationBook& book, MenuOverlay& ui,
         value = option_text_.Lookup(0x2e + mode, kModifiers[mode]);
         break;
       }
+      case Setting::kPracticeStart:
+        title = option_text_.Lookup(0x3d, "Start Time");
+        std::snprintf(timestamp, sizeof(timestamp), "%d:%02d",
+                      library_.practice_start_ / 60,
+                      library_.practice_start_ % 60);
+        value = timestamp;
+        break;
       case Setting::kDifficulty:
-        title = labels.difficulty;
-        value = catalog::kLevels[library_.level_];
+        title = option_text_.Lookup(0x3c, "Change Video");
+        value = registration_.level == 2 ? option_text_.Lookup(0x62, "HARD")
+                                         : option_text_.Lookup(0x63, "NORMAL");
         break;
       case Setting::kVocal:
         title = option_text_.Lookup(0x37, labels.voice);
@@ -603,11 +615,11 @@ void RomMenu::State::DrawStartSettings(AnimationBook& book, MenuOverlay& ui,
         break;
       case Setting::kSuccess:
         title = option_text_.Lookup(0x3b, "Success Effects");
-        value = toggle(library_.branch_ == 2);
+        value = toggle(selection.branch == 2);
         break;
       case Setting::kVideo:
         title = option_text_.Lookup(0x3c, "Change Video");
-        value = toggle(library_.alternate_videos_.contains(library_.song_->id));
+        value = toggle(selection.alternate);
         break;
       case Setting::kMode:
         continue;
@@ -634,7 +646,7 @@ void RomMenu::State::DrawStartSettings(AnimationBook& book, MenuOverlay& ui,
   book.Draw(button, button_frame, p);
   auto arrow = book.Prefix() + (focused ? "startsetting_start_arrow_on"
                                         : "startsetting_start_arrow_off");
-  if (confirmed < 0) {
+  if (confirmed < 0 && !registering_) {
     auto leave = book.Clip(arrow, "st_out", "ed_out");
     float out_age = closing ? float((time - window_closing_) * 60) : 0.f;
     // 普通箭头没有循环段。反复播放完整入口会每隔 12 帧隐去两帧。

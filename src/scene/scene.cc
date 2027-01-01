@@ -1068,7 +1068,7 @@ Layer::BatchMap CollectMeshes(StageScene& scene, const Rom& rom, Text name,
 
 // 必须在外部物件合并之后匹配材质。舞台表按纹理 ID，脚本拍照和 FB05 按原始纹理名。
 void BindMaterials(StageScene& scene, const Rom& rom, const Song& song,
-                   const Stage* stage) {
+                   const Stage* stage, std::string_view stage_name) {
   auto opaque = ForceOpaque(rom, song.id);
   auto frame_names = song.frame_textures;
   for (auto& token : frame_names)
@@ -1106,6 +1106,37 @@ void BindMaterials(StageScene& scene, const Rom& rom, const Song& song,
   if (stage && stage->monitor_texture_id < 0)
     scene_detail::BindSharedMonitor(scene,
                                     scene_detail::DeclaredMonitors(rom, song));
+  if (stage && song.mod_definition && song.HasMovie())
+    scene_detail::BindRelocatedMovie(scene, stage_name, stage->movie_texture_id);
+}
+
+// 不同物件包的同一贴图可能有多个下标。只填空槽，整场核实唯一 ID 后一起发布。
+template <typename Matches>
+int BindScreen(StageScene& scene, int frame_slot, Matches matches) {
+  int selected = -1;
+  std::vector<int*> slots;
+  for (auto& batch : scene.batches) {
+    auto& m = batch.material;
+    for (auto [index, slot] :
+         {std::pair(batch.image, &m.frame_slot),
+          std::pair(m.second_image, &m.second_frame_slot),
+          std::pair(m.opacity_image, &m.opacity_frame_slot)}) {
+      if (*slot >= 0 || index < 0 || std::size_t(index) >= scene.images.size())
+        continue;
+      const auto& image = scene.images[index];
+      if (!matches(image))
+        continue;
+      if (selected >= 0 &&
+          scene.images[selected].rom_texture_id != image.rom_texture_id)
+        return -1;
+      if (selected < 0)
+        selected = index;
+      slots.push_back(slot);
+    }
+  }
+  for (auto* slot : slots)
+    *slot = frame_slot;
+  return selected;
 }
 }  // namespace
 
@@ -1124,32 +1155,25 @@ void scene_detail::BindSharedMonitor(StageScene& scene,
                                      const std::set<std::uint32_t>& targets) {
   if (targets.empty() || scene.stage_monitor_image >= 0)
     return;
-  // 同一纹理从不同物件包合并后下标可能不同。以 ROM ID 判定唯一性，
-  // 检查完整个场景再发布，避免歧义时留下部分已替换的槽。
-  int selected = -1;
-  std::vector<int*> slots;
-  for (auto& batch : scene.batches) {
-    auto& m = batch.material;
-    for (auto [index, slot] :
-         {std::pair(batch.image, &m.frame_slot),
-          std::pair(m.second_image, &m.second_frame_slot),
-          std::pair(m.opacity_image, &m.opacity_frame_slot)}) {
-      if (*slot >= 0 || index < 0 || std::size_t(index) >= scene.images.size())
-        continue;
-      const auto& image = scene.images[index];
-      if (!targets.contains(image.rom_texture_id) || !ValidMonitorImage(image))
-        continue;
-      if (selected >= 0 &&
-          scene.images[selected].rom_texture_id != image.rom_texture_id)
-        return;
-      if (selected < 0)
-        selected = index;
-      slots.push_back(slot);
-    }
-  }
-  scene.stage_monitor_image = selected;
-  for (auto* slot : slots)
-    *slot = SceneMaterial::kStageMonitorSlot;
+  scene.stage_monitor_image = BindScreen(
+      scene, SceneMaterial::kStageMonitorSlot, [&](const SceneImage& image) {
+        return targets.contains(image.rom_texture_id) && ValidMonitorImage(image);
+      });
+}
+
+void scene_detail::BindRelocatedMovie(StageScene& scene, std::string_view stage,
+                                      int declared_id) {
+  if (scene.movie_image >= 0 || declared_id <= 0 || stage.empty())
+    return;
+  // X Song Pack 的三条非零视频项仍用原编号，mod_tex_db 与物件集同时
+  // 增加了 500000。还须匹配本场名称，不能把同场的 FB05 回放当成视频。
+  const auto id = std::uint32_t(declared_id) + 500000u;
+  const auto name = "F_DIVA_" + Upper(stage) + "_AM_FB04";
+  scene.movie_image = BindScreen(
+      scene, SceneMaterial::kMovieFrameSlot, [&](const SceneImage& image) {
+        return image.rom_texture_id == id && image.name == name && !image.cube &&
+               image.width > 0 && image.height > 0;
+      });
 }
 
 // 仅已绑定动画的网格进入每帧更新列表。主布局中的隐藏代理不能作为静态几何显示。
@@ -1224,7 +1248,7 @@ StageScene StageScene::Load(const Rom& rom, const Song& song,
                           layout->textures, loader);
   }
   CheckLoadCancelled(stop);
-  BindMaterials(scene, rom, song, stage);
+  BindMaterials(scene, rom, song, stage, name);
   layout->Bind(scene, names, main);
   detail.Apply(scene, stop);
   scene.layout_ = std::move(layout);

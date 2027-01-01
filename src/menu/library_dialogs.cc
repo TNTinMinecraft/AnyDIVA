@@ -83,6 +83,7 @@ void Library::AnswerPrompt(bool accept) {
     quit = true;
   if (accept && confirm_clear_) {
     queue_.clear();
+    registrations_.clear();
     queue_position_ = 0;
     if (category_ == catalog::kPlaylist) {
       category_ = catalog::kAll;

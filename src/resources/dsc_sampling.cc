@@ -555,7 +555,8 @@ float ChartTimeline::WindScale(int performer, double seconds) const {
 // 与风力分开查询，快进与物理回放在各自的采样时刻读取倍率。
 float ChartTimeline::OsageStep(int performer, double seconds) const {
   const auto* key = FindLastSlotKey(osage_steps, performer, seconds);
-  return key ? key->scale : 1.f;
+  // 单独查询脚本没有 MOT 动作层，撤销覆盖时按默认速率显示。
+  return key && key->scale >= 0 && std::isfinite(key->scale) ? key->scale : 1.f;
 }
 
 // 只返回可能导致骨骼跳变的 60 Hz 帧号，真正的回放与状态恢复由物理模块判断。

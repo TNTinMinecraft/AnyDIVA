@@ -78,53 +78,41 @@ void EndpointButton(const char* set_label, const char* seek_label, double time,
 }  // namespace
 
 bool PlaybackDebug::begin(bool& open) {
-  // 调试页属于 MV 播放界面的上下文覆盖层。它和底部播放栏共用画布，
-  // 不再创建带标题、停靠按钮和自定义边框的独立工具窗口。F9 仍保留
-  // 左右切换，便于在近景镜头检查角色时避开画面主体。
-  const auto size = ImGui::GetIO().DisplaySize;
-  const float width = std::min(720.f, std::max(460.f, size.x * .46f));
-  const float height = std::min(680.f, std::max(360.f, size.y - 164.f));
-  const float top = 84.f;
-  ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration |
-                           ImGuiWindowFlags_NoSavedSettings |
-                           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoNav;
-  if (dock == 1 || dock == 2) {
-    ImGui::SetNextWindowPos(
-        dock == 1 ? ImVec2(16, top) : ImVec2(size.x - width - 16, top),
-        ImGuiCond_Always);
-    ImGui::SetNextWindowSize({width, height}, ImGuiCond_Always);
-    flags |= ImGuiWindowFlags_NoMove;
-  } else {
-    ImGui::SetNextWindowPos({size.x * .5f, top}, ImGuiCond_Appearing,
-                            {0.5f, 0.f});
-    ImGui::SetNextWindowSize({width, height}, ImGuiCond_FirstUseEver);
-  }
-  // MV HUD 使用深蓝半透明底板，调试内容沿用这个底色，避免出现第二套
-  // ImGui 工具主题。透明度足够显示舞台和字幕，文本仍保持可读。
-  ImGui::SetNextWindowBgAlpha(.91f);
-  if (!ImGui::Begin("###PlaybackDebug", &open, flags))
+  const auto& view = *ImGui::GetMainViewport();
+  const auto size = view.WorkSize;
+  const float em = ImGui::GetFontSize();
+  const float margin = .65f * em;
+  const float top = std::min(3.f * em, size.y * .12f);
+  const ImVec2 limit{std::max(1.f, size.x - 2 * margin),
+                     std::max(1.f, size.y - top - margin)};
+  const float width = std::clamp(size.x * .5f, 30.f * em, 40.f * em);
+  const float height = std::max(16.f * em, size.y - top - 7.f * em);
+  ImGui::SetNextWindowSizeConstraints(
+      {std::min(17.f * em, limit.x), std::min(8.f * em, limit.y)}, limit);
+  ImGui::SetNextWindowSize({std::min(width, limit.x),
+                            std::min({height, 36.f * em, limit.y})},
+                           ImGuiCond_FirstUseEver);
+  // F9 只定位一次，此后仍可拖动。窗口缩小时把标题栏带回可操作区域。
+  const bool shrink = size.x < last_display_.x || size.y < last_display_.y;
+  const float pivot = dock == 1 ? 0.f : dock == 2 ? 1.f : .5f;
+  ImGui::SetNextWindowPos(
+      {view.WorkPos.x + margin + pivot * limit.x, view.WorkPos.y + top},
+      dock != positioned_dock_ || shrink ? ImGuiCond_Always
+                                         : ImGuiCond_FirstUseEver,
+      {pivot, 0.f});
+  positioned_dock_ = dock;
+  last_display_ = size;
+  if (!ImGui::Begin("播放调试###PlaybackDebug", &open))
     return false;
-  // 自由位置仍用于决定骨架叠加层放在左边还是右边。窗口本身不绘制
-  // 标题栏，所有分页仍由原来的 F4、Tab 和 Ctrl+F1 控制。
   const float middle = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() * .5f;
-  right_overlay_frame_ = middle <= ImGui::GetIO().DisplaySize.x * .5f
+  right_overlay_frame_ = middle <= view.WorkPos.x + size.x * .5f
                              ? ImGui::GetFrameCount()
                              : -1;
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextUnformatted("MV");
-  ImGui::SameLine();
-  ImGui::TextDisabled("播放上下文");
-  ImGui::SameLine();
-  ImGui::TextDisabled("F4 / Tab 翻页");
-  ImGui::Separator();
-  // 分页按钮沿用 MV HUD 的紧凑横向节奏。显示区域不足时由 ImGui
-  // 自动换行，内容区仍可滚动，不改变原有分页编号与快捷键行为。
-  ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(.08f, .42f, .45f, .75f));
-  ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
-                        ImVec4(.12f, .62f, .62f, .85f));
-  ImGui::PushStyleColor(ImGuiCol_HeaderActive,
-                        ImVec4(.19f, .86f, .78f, .95f));
-  if (ImGui::BeginTable("##debugTabs", 7, ImGuiTableFlags_SizingStretchSame)) {
+  const float cell = 3.f * em + ImGui::GetStyle().CellPadding.x * 2;
+  const int columns =
+      std::clamp(int(ImGui::GetContentRegionAvail().x / cell), 1, 7);
+  if (ImGui::BeginTable("##debugTabs", columns,
+                        ImGuiTableFlags_SizingStretchSame)) {
     for (int i = 0; i < kTabCount; ++i) {
       ImGui::TableNextColumn();
       std::string id = std::string(kTabNames[i]) + "##tab" + std::to_string(i);
@@ -134,7 +122,6 @@ bool PlaybackDebug::begin(bool& open) {
     }
     ImGui::EndTable();
   }
-  ImGui::PopStyleColor(3);
   ImGui::Separator();
   return true;
 }
@@ -192,8 +179,15 @@ void PlaybackDebug::RenderTools(bool& pipeline) {
   ImGui::TextWrapped("Shift+F6 切换 MSAA     F8 导出画面、通道和性能记录");
 }
 
-void PlaybackDebug::Performance(const std::filesystem::path& directory,
-                                int pv) {
+void PlaybackDebug::Performance(const std::filesystem::path& directory, int pv,
+                                bool mv) {
+  if (mv) {
+    ImGui::Checkbox("MV 性能看板", &show_dashboard);
+    ImGui::SetItemTooltip("隐藏调试窗口或按 F7 后仍显示。\n"
+                          "FPS 取最近 60 帧。\n"
+                          "1%% Low 按最近 600 帧中最慢 1%% 的平均帧时换算。\n"
+                          "不足 100 帧时显示 --。");
+  }
   ImGui::Checkbox("记录性能", &record);
   ImGui::SameLine();
   if (ImGui::Button("导出 CSV"))
@@ -327,6 +321,46 @@ void DebugGuides::Position(ImVec2 origin, ImVec2 size) const {
               size.y);
 }
 
+void PlaybackDebug::Dashboard() const {
+  if (!show_dashboard)
+    return;
+  const auto& view = *ImGui::GetMainViewport();
+  const float em = ImGui::GetFontSize();
+  const float pad = .6f * em;
+  ImGui::SetNextWindowPos({view.WorkPos.x + pad, view.WorkPos.y + pad});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, .35f * em});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, .4f * em);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(10, 17, 24, 210));
+  constexpr auto flags = ImGuiWindowFlags_NoDecoration |
+                         ImGuiWindowFlags_AlwaysAutoResize |
+                         ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoFocusOnAppearing |
+                         ImGuiWindowFlags_NoInputs;
+  if (ImGui::Begin("###MvFrameRate", nullptr, flags)) {
+    auto metric = [em](const char* label, float value, ImVec4 color) {
+      ImGui::TextColored(color, "%s", label);
+      ImGui::SameLine(0, .35f * em);
+      // 按最宽的常用读数预留空间，避免数值跨过 10 或 100 时窗口来回跳动。
+      const float left = ImGui::GetCursorPosX();
+      char text[24] = "--";
+      if (value > 0)
+        std::snprintf(text, sizeof(text), "%.1f", value);
+      const float space =
+          ImGui::CalcTextSize("000.0").x - ImGui::CalcTextSize(text).x;
+      ImGui::SetCursorPosX(left + std::max(0.f, space));
+      ImGui::TextColored({1, 1, 1, 1}, "%s", text);
+    };
+    metric("FPS", frame_rate.Fps(), {.39f, .94f, .84f, 1});
+    if (view.WorkSize.x >= 15.f * em)
+      ImGui::SameLine(0, em);
+    metric("1% Low", frame_rate.Low(), {1.f, .8f, .49f, 1});
+  }
+  ImGui::End();
+  ImGui::PopStyleColor();
+  ImGui::PopStyleVar(3);
+}
+
 void PlaybackDebug::ToggleTool(bool zoom, bool panels) {
   bool& enabled = zoom ? magnifier : overlay;
   bool& standalone = zoom ? magnifier_only_ : overlay_only_;
@@ -348,12 +382,16 @@ void PlaybackDebug::Screen(double t, const Actors* actors, Renderer& renderer,
   const float x = (size.x - w) * .5f, y = (size.y - h) * .5f;
   if (draw_overlay)
     guides.Draw({x, y}, {w, h});
-  if (draw_overlay && (show_clock || show_fps || show_events || guides.mouse ||
+  const bool fps = show_fps && !show_dashboard;
+  if (draw_overlay && (show_clock || fps || show_events || guides.mouse ||
                        !notice.empty())) {
     // 文字窗放在调试页另一侧并让出鼠标事件，避免挡住页签或妨碍拖动。
     const bool right = right_overlay_frame_ == ImGui::GetFrameCount();
+    const float em = ImGui::GetFontSize();
+    const float board_height = (size.x < 15.f * em ? 4.f : 3.f) * em;
+    const float top = !right && show_dashboard ? board_height : 12.f;
     ImGui::SetNextWindowPos(
-        {right ? size.x - 12 : 12, right && zoom ? 328.f : 12.f},
+        {right ? size.x - 12 : 12, right && zoom ? 328.f : top},
         ImGuiCond_Always, {right ? 1.f : 0.f, 0});
     ImGui::Begin(
         "调试叠加###DebugOverlay", &overlay,
@@ -362,7 +400,7 @@ void PlaybackDebug::Screen(double t, const Actors* actors, Renderer& renderer,
             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs);
     if (show_clock)
       ImGui::Text("时间 %.3f s", t);
-    if (show_fps) {
+    if (fps) {
       if (show_clock)
         ImGui::SameLine();
       ImGui::Text("%.1f FPS", ImGui::GetIO().Framerate);

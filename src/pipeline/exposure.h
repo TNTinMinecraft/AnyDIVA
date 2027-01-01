@@ -16,6 +16,15 @@ inline float ExposureFactor(float exposure, bool automatic, float luminance) {
   return .5f * exposure * (2.9f * std::exp2(-1.8f * luminance) + .4f);
 }
 
+// fs_bloom 的高斯项乘两次强度，锥形项乘一次。三通道全零时不必生成这些纹理。
+// 检查器仍可查看各层中间结果，关闭后不再生成。
+inline constexpr bool NeedsBloom(bool enabled, bool inspecting, float gain,
+                                 const std::array<float, 3>& intensity) {
+  return enabled &&
+         (inspecting || (gain > 0 && (intensity[0] > 0 || intensity[1] > 0 ||
+                                      intensity[2] > 0)));
+}
+
 /// 亮度提取前最多三次预缩。采样步长以源纹素计，最后一轮也决定后续四级缩图的偏移。
 struct BrightnessPlan {
   struct Level {
@@ -136,6 +145,7 @@ struct ExposureHistory {
   static constexpr int kWidth = 32;
   enum class Action { kHold, kSeed, kSample };
   bool valid = false;
+  bool missing_present = false;
   // 硬切清脸点，历史失效重置环游标。ADP 可以单独要求整行重测。
   bool cut_seed = false;
   bool restart_seed = false;
@@ -145,6 +155,16 @@ struct ExposureHistory {
   double next_sample = 0;
   int sample_hz = 0;
   ExposureView view;
+
+  /// 仅主镜头消费上一帧缺少 Present 的标记。编辑镜头可跨过短暂的空帧，
+  /// 但不能恢复显式定位已清空的历史。离屏补拍的镜头类型与主镜头无关。
+  void BeginView(bool edit_camera, bool offscreen) {
+    if (offscreen)
+      return;
+    if (missing_present && !edit_camera)
+      valid = false;
+    missing_present = false;
+  }
 
   /// 原版 2×2 R32F 目标存储 32 个半精度亮度的均值。回读时从历史行
   /// 直接还原，避免在复制到 RGBA16F 时对均值再次截断。

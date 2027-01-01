@@ -7,6 +7,7 @@
 #include <bx/math.h>
 
 #include "pipeline/contour.h"
+#include "pipeline/magnifier.h"
 #include "pipeline/state.h"
 
 namespace anydiva {
@@ -14,7 +15,7 @@ using namespace pipeline_detail;
 
 // 仅在导出画面时复制 GPU 纹理。连同当帧的写指针和时刻一起入队，避免异步回读错位。
 void Pipeline::Impl::CaptureMeter(const std::string& path) {
-  if (!measure || !target[kMeter].draws ||
+  if (!measure || averaged_history != history ||
       bgfx::getRendererType() == bgfx::RendererType::Noop)
     return;
   if (!bgfx::isTextureValid(0, false, 1, Format::RGBA16F,
@@ -161,17 +162,25 @@ void Pipeline::Magnify(bool& open) {
     if (!p_->target[kPresent].draws || p_->out_w < 17 || p_->out_h < 17)
       ImGui::TextDisabled("当前没有 3D 输出");
     else {
-      auto tex = p_->target[p_->final_view].tex;
-      ImVec2 mouse = ImGui::GetMousePos();
-      const bool inside = mouse.x >= p_->x && mouse.x < p_->x + p_->out_w &&
-                          mouse.y >= p_->y && mouse.y < p_->y + p_->out_h;
-      if (!ImGui::IsWindowHovered() && ImGui::IsMouseClicked(1))
-        p_->held_pixel = !p_->held_pixel;
-      if (!p_->held_pixel && !ImGui::IsWindowHovered()) {
-        p_->cursor_x = inside ? int(mouse.x) - p_->x : p_->out_w / 2;
-        p_->cursor_y = inside ? int(mouse.y) - p_->y : p_->out_h / 2;
+      const auto& source = p_->target[p_->final_view];
+      const auto tex = source.tex;
+      const MagnifierViewport viewport{p_->x, p_->y, p_->out_w, p_->out_h};
+      if (!ImGui::IsWindowHovered()) {
+        const bool toggle = ImGui::IsMouseClicked(1);
+        if (!p_->held_pixel || toggle) {
+          const auto mouse = ImGui::GetMousePos();
+          const auto scale = ImGui::GetIO().DisplayFramebufferScale;
+          const auto cursor =
+              viewport.Cursor(mouse.x, mouse.y, scale.x, scale.y);
+          p_->cursor_x = cursor.x;
+          p_->cursor_y = cursor.y;
+        }
+        if (toggle)
+          p_->held_pixel = !p_->held_pixel;
       }
-      int x = p_->cursor_x, y = p_->cursor_y;
+      // 缩窗时光标可能仍悬停在放大镜上，限制上一帧保留的位置。
+      const int x = std::clamp(p_->cursor_x, 0, p_->out_w - 1);
+      const int y = std::clamp(p_->cursor_y, 0, p_->out_h - 1);
       ImGui::Text("3D   (%d, %d)   %s", x, y,
                   p_->held_pixel ? "已锁定" : "右键锁定");
       auto uv = [&](int a, int b) {
@@ -204,17 +213,8 @@ void Pipeline::Magnify(bool& open) {
               1, 1, false, 1, Format::RGBA8,
               BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
         if (bgfx::isValid(p_->probe_pixel)) {
-          // The cursor is in output coordinates. Map it to the
-          // selected texture so SSAA magnification reads the same
-          // pixel that is visible after the resolve pass.
-          const auto& source = p_->target[p_->final_view];
-          const int sx = std::clamp(
-              int((int64_t(x) * source.width) / std::max(1, p_->out_w)), 0,
-              source.width - 1);
-          const int sy_out = std::clamp(
-              int((int64_t(y) * source.height) / std::max(1, p_->out_h)), 0,
-              source.height - 1);
-          const int sy = p_->flip ? source.height - 1 - sy_out : sy_out;
+          const auto [sx, sy] =
+              viewport.Texel({x, y}, source.width, source.height, p_->flip);
           bgfx::TextureRegion src, dst;
           src.init(tex, uint16_t(sx), uint16_t(sy), 1, 1);
           dst.init(p_->probe_pixel);
@@ -230,6 +230,9 @@ void Pipeline::Magnify(bool& open) {
 }
 
 void Pipeline::Inspect(bool& open) {
+  // 场景提交后才从播放栏打开时，本帧的临时纹理可能已被覆盖。下一帧再显示。
+  if (!p_->inspecting)
+    return;
   auto size = ImGui::GetIO().DisplaySize;
   auto& targets = p_->target;
   auto image = [&](TextureId tex, float w, float h) {

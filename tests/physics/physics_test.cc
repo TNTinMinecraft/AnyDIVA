@@ -12,8 +12,11 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "actors/assets.h"
+#include "actors/model.h"
 #include "animation/motion.h"
 #include "debug/rig_debug.h"
 #include "physics/hair_constraints.h"
@@ -21,8 +24,11 @@
 #include "physics/osage_rotation.h"
 #include "physics/physics_collision.h"
 #include "physics/physics_skin.h"
+#include "physics/solver_common.h"
 #include "physics/wind.h"
 #include "resources/archive.h"
+#include "resources/dsc.h"
+#include "resources/rom.h"
 
 namespace {
 using namespace anydiva::rig;
@@ -32,6 +38,38 @@ namespace fs = std::filesystem;
 void Check(bool ok, const std::string& message) {
   if (!ok)
     throw std::runtime_error(message);
+}
+
+// 对象表与地面独立。缺一个地面键也不能提交半套参数或丢掉碰撞体。
+void StageParameters() {
+  using namespace anydiva::rig::solver;
+  Parameters p;
+  p.data = {{"ring.rect.x", "-2"},     {"ring.rect.y", "-3"},
+            {"ring.rect.width", "4"},  {"ring.rect.height", "6"},
+            {"ring.ring_height", "0"}, {"ring.out_height", "-1000"}};
+  const auto ring = p.data;
+  p.data.insert({{"object.length", "4"}, {"object.0.type", "1"},
+                 {"object.0.radius", "0"}, {"object.1.type", "1"},
+                 {"object.1.bone.0.name", "root"}, {"object.1.radius", ".25"},
+                 {"object.2.type", "2"}, {"object.3.type", "1"},
+                 {"object.3.radius", ".5"}});
+  for (const auto& [key, value] : ring) {
+    p.data.erase(key);
+    Stage stage;
+    stage.Parse(p);
+    Check(!stage.has_ring && stage.x == 0 && stage.width == 0 &&
+              stage.inside == -1000 && stage.outside == -1000,
+          "Partial ring used: " + key);
+    Check(stage.solids.size() == 1 && stage.solids.front().radius == 0 &&
+              stage.attached.bodies.size() == 1,
+          "Stage object lost or parsed beyond a missing radius");
+    p.data[key] = value;
+  }
+  Stage stage;
+  stage.Parse(p);
+  Check(stage.has_ring && stage.Floor({}, 0) == 0 &&
+            stage.Floor({3, 0, 0}, 0) == -1000,
+        "Complete ring with zero height rejected");
 }
 
 // 一个沿 X 轴的 10 cm 发节。先测球与胶囊，再用角色碰撞体挡住最短退出路径，
@@ -532,7 +570,8 @@ void ResolveCostume(const anydiva::Rom& rom, int pv, int slot,
   auto history = [&](double seconds, PhysicsFrame& f) {
     if (!player.Sample(seconds))
       return false;
-    f.wind = wind.Sample(tl, slot, seconds);
+    f.wind = wind.Sample(tl, seconds);
+    f.wind_scale = tl.WindScale(slot, seconds);
     f.layers = player.layers;
     f.model = player.model;
     for (int i = 0; i < 201; ++i) {
@@ -546,8 +585,7 @@ void ResolveCostume(const anydiva::Rom& rom, int pv, int slot,
               Mat* head_local = nullptr) {
             PhysicsFrame frame;
             Check(history(t, frame), "Missing actor at physics test time");
-            sim.Sample(t, frame.skin, frame.model, frame.wind, history,
-                       &frame.joints, frame.layers);
+            sim.Sample(t, frame, history);
             Finite(frame.skin);
             if (report)
               sim.Inspect(frame, *report);
@@ -1099,12 +1137,159 @@ void StageCheck(const anydiva::Rom& rom) {
   for (float edge : {-8.015f, 8.005f})
     Check(hem(edge, 0) < -.1f && hem(0, edge) < -.1f,
           "PV083 skirt hit a floor outside the ring");
+
+  // PV058 两个场次共用仅含胶囊的文件。舞台表补地面后，胶囊也应继续生效。
+  const auto* shared = rom.Find(58);
+  Check(shared && shared->CollisionFile(1, -1) == "coli_stgd2pv058s01.txt",
+        "Missing PV058 object-only collision profile");
+  tl.fields = {{0, 1}};
+  sim.LoadStage(rom, *shared, tl);
+  Check(std::abs(hem(7.995f, 0) - .01f) < .001f && hem(8.005f, 0) < -.1f,
+        "PV058 did not inherit the stage_data floor");
+  PhysicsReport report;
+  sim.Inspect(PhysicsFrame{}, report);
+  Check(std::any_of(report.bodies.begin(), report.bodies.end(),
+                    [](const auto& b) {
+                      return b.stage && b.type == 2 &&
+                             std::abs(b.radius - .335938f) < 1.e-6f;
+                    }),
+        "PV058 floor fallback lost its static capsule");
+}
+
+// 顶点间距可能漏掉穿过面内的边。取每对三角形包围盒间距的最小值，
+// 正值可证明两片蒙皮分离，零只表示需要更细的相交检查。
+struct TriangleBox {
+  Vec low, high;
+
+  TriangleBox(const anydiva::SceneBatch& batch, std::size_t start) {
+    for (int i = 0; i < 3; ++i) {
+      const auto& v = batch.vertices.at(batch.indices.at(start + i));
+      if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
+        throw std::runtime_error("Non-finite skin vertex");
+      if (!i)
+        low = high = {v.x, v.y, v.z};
+      else {
+        low = {std::min(low.x, v.x), std::min(low.y, v.y),
+               std::min(low.z, v.z)};
+        high = {std::max(high.x, v.x), std::max(high.y, v.y),
+                std::max(high.z, v.z)};
+      }
+    }
+  }
+
+  float Gap2(const TriangleBox& other) const {
+    const Vec a = low - other.high, b = other.low - high;
+    return Length2({std::max({0.f, a.x, b.x}), std::max({0.f, a.y, b.y}),
+                    std::max({0.f, a.z, b.z})});
+  }
+};
+
+// 第 6 节末端位于第 7 节起点。两骨中任一正权重顶点涉及的整张三角面均须检查。
+// 另读绑定数据只为筛选拓扑，坐标全部来自 Actors::Sample 的实际显示网格。
+std::vector<std::size_t> TailFaces(const anydiva::Rom& rom,
+                                    const anydiva::Song& song,
+                                    const anydiva::ChartTimeline& timeline,
+                                    const anydiva::SceneBatch& tail) {
+  anydiva::StageScene scene;
+  anydiva::ModelLoader loader(rom, scene);
+  anydiva::MotionPlayer motion(rom, song, timeline, 0, "MIK:001");
+  Physics physics;
+  std::vector<std::size_t> faces;
+  for (const auto& part : loader.Outfit("MIK:001", motion, physics)) {
+    const auto& batch = scene.batches.at(part.batch);
+    if (batch.name != tail.name)
+      continue;
+    Check(batch.indices == tail.indices, "PV269 tail topology changed");
+    auto bound = [&](std::size_t i) {
+      const auto& w = part.weights.at(tail.indices.at(i));
+      for (std::size_t j = 0; j < w.amount.size(); ++j) {
+        if (w.amount[j] <= 0)
+          continue;
+        const auto& key = part.bones.at(w.joint[j]).key;
+        if (key == "j_tail_r_u2_006_wj" || key == "j_tail_r_u2_007_wj")
+          return true;
+      }
+      return false;
+    };
+    for (std::size_t i = 0; i < tail.indices.size(); i += 3)
+      if (bound(i) || bound(i + 1) || bound(i + 2))
+        faces.push_back(i);
+  }
+  Check(!faces.empty(), "Missing PV269 tail skin weights");
+  return faces;
+}
+
+// 同一次接触可能在短段恢复到模型长度后重新进入小腿胶囊。测真实蒙皮与
+// 下一帧恢复，不要求保留某个精确的胶囊穿入值，也不把它当成实际网格穿插。
+void TailShinContact(const anydiva::Rom& rom) {
+  const auto* source = rom.Find(269);
+  const auto* chart = source ? source->Choose("hard", 0) : nullptr;
+  Check(chart, "Missing PV269 HARD");
+  const auto song = source->ForChart(*chart);
+  const auto timeline = anydiva::ChartTimeline::Load(chart->path);
+  anydiva::Actors actors(rom, song, timeline, "MIK:001");
+  auto mesh = [&](std::string_view suffix) -> const anydiva::SceneBatch& {
+    const auto& batches = actors.scene.batches;
+    auto it = std::find_if(batches.begin(), batches.end(), [&](const auto& b) {
+      return b.name.ends_with(suffix);
+    });
+    Check(it != batches.end() && !it->indices.empty(), "Missing PV269 mesh");
+    return *it;
+  };
+  const auto& tail = mesh("/tail_mz");
+  const auto& leg = mesh("/tights");
+  const auto faces = TailFaces(rom, song, timeline, tail);
+  for (int k = 0; k < 2010; ++k)
+    actors.AdvanceRigs(k / 60., 1.f);
+  for (int k = 2010; k <= 2012; ++k) {
+    actors.Sample(k / 60., nullptr, 1.f);
+    HairReport hair;
+    RigFrame frame;
+    Check(actors.InspectHair(0, hair) && hair.tick == k &&
+              actors.Inspect(0, frame, true) && !frame.layers.empty() &&
+              frame.layers.front().motion_id == 5300 &&
+              !tail.transforms.empty() && !leg.transforms.empty(),
+          "Missing PV269 live contact pose");
+    constexpr auto name = "c_tail_r_u2_osg";
+    const auto link = std::find_if(hair.links.begin(), hair.links.end(),
+                                   [&](const auto& p) {
+                                     return p.strand == name && p.index == 6;
+                                   });
+    Check(link != hair.links.end() && link->count == 8,
+          "Missing PV269 right tail node");
+    if (k == 2011) {
+      const auto& strands = frame.physics.strands;
+      const auto it = std::find_if(strands.begin(), strands.end(),
+                                   [&](const auto& s) { return s.name == name; });
+      Check(it != strands.end() && !it->recorded &&
+                frame.physics.links.at(it->start + 6).contact &&
+                (link->body < .0001f || link->body_index == 9),
+            "PV269 tail missed the live shin contact");
+    }
+    std::vector<TriangleBox> patch;
+    for (auto i : faces)
+      patch.emplace_back(tail, i);
+    float gap2 = 1.f;
+    for (std::size_t i = 0; i < leg.indices.size(); i += 3) {
+      const TriangleBox triangle(leg, i);
+      for (const auto& face : patch)
+        gap2 = std::min(gap2, triangle.Gap2(face));
+    }
+    std::cout << "PV269 HARD " << k << " capsule " << link->body * 1000
+              << " mm, mesh gap >= " << std::sqrt(gap2) * 1000 << " mm ("
+              << faces.size() << " x " << leg.indices.size() / 3 << ")\n";
+    Check(gap2 > 0 && gap2 < .1f * .1f,
+          "PV269 tail/tights bounds overlap or drifted apart");
+    Check(link->body < (k == 2011 ? .030f : .001f),
+          "Excessive or persistent PV269 capsule penetration");
+  }
 }
 
 void ModelChecks(const fs::path& rom_path) {
   auto rom = anydiva::Rom::Open(rom_path);
   StageCheck(rom);
   HairCheck(rom);
+  TailShinContact(rom);
   GarmentContacts(rom);
   MotionStepCheck(rom);
   ChartStepCheck(rom);
@@ -1232,6 +1417,7 @@ void ModelChecks(const fs::path& rom_path) {
 
 int main(int argc, char** argv) try {
   Shapes();
+  StageParameters();
   HairBox();
   RoundStageContact();
   HairImpulse();

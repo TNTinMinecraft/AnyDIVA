@@ -3,6 +3,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -15,6 +16,14 @@
 #include "pipeline/pipeline.h"
 #include "sprites/sprites.h"
 #include "sprites/sprites_canvas.h"
+
+namespace anydiva::player {
+struct MenuProbe {
+  static int PracticeStart(const Library& library) {
+    return library.practice_start_;
+  }
+};
+}  // namespace anydiva::player
 
 namespace {
 using namespace anydiva;
@@ -802,14 +811,21 @@ void TestPartialMount(const Rom& full, const Options& defaults, Scores& scores,
             "Unavailable DLC blocked the next playable song");
     }
     change.pv = 832;
+    const int length = int(OggDuration(partial.Find(change.pv)->audio_path));
+    change.practice_start = length - 12;
     Library switched(partial, active, scores);
     switched.RestoreAssetReload(change);
     switched.StorePreferences();
     Check(!prefs.dlc_enabled && prefs.pv == 832 &&
               switched.MenuPage() == "start" && !switched.Take() &&
+              player::MenuProbe::PracticeStart(switched) == length - 12 &&
               prefs.playlist == p.playlist &&
               prefs.cast_by_pv.at(missing) == p.cast,
           "DLC reload lost start page or hidden song data");
+    change.practice_start = length + 1;
+    switched.RestoreAssetReload(change);
+    Check(player::MenuProbe::PracticeStart(switched) == length - 30,
+          "DLC reload kept a practice start outside the song");
   }
   {
     Library l(partial, o, scores);
@@ -895,7 +911,7 @@ void TestSelectorLayout(const Rom& rom, const Options& defaults,
   options.pv = 413;
   options.difficulty = "HARD";
   options.prefs = std::make_shared<Preferences>();
-  // 练习保留难度行。PV 鉴赏的三行控制成功分支、歌者与替代 PV。
+  // 难度在列表切换，6F81FF 对应的练习首行独立调整起点。
   options.prefs->play_mode = 2;
   Library library(rom, options, scores);
   library.SetMenuFrame(0);
@@ -995,16 +1011,26 @@ void TestSelectorLayout(const Rom& rom, const Options& defaults,
   Check(rom.Find(272) && rom.Find(272)->slide &&
             !contains(stable, slide, 218, 413),
         "Shared slide metadata or per-chart HARD badge");
+  menu.Key(SDLK_LEFT);
+  library.StorePreferences();
+  Check(options.prefs->level == 1, "Selector did not select NORMAL");
+  auto normal = frame(25);
+  Check(contains(normal, last_digit(1), 130, 845) &&
+            contains(normal, last_digit(1), 142, 875),
+        "NORMAL did not refresh the available song count");
+  menu.Key(SDLK_RIGHT);
+  library.StorePreferences();
+  Check(options.prefs->level == 2, "Selector did not restore HARD");
+  frame(26);
   menu.Key(SDLK_RETURN);
   check_digits(frame(44));
   frame(45, 605, true);
   frame(46, 605);
   library.StorePreferences();
-  Check(options.prefs->level == 1, "Left setting arrow did not select NORMAL");
-  auto normal = frame(46);
-  Check(contains(normal, last_digit(1), 130, 845) &&
-            contains(normal, last_digit(1), 142, 875),
-        "NORMAL did not refresh the available song count");
+  Check(options.prefs->level == 2 &&
+            player::MenuProbe::PracticeStart(library) ==
+                int(OggDuration(rom.Find(options.pv)->audio_path)) - 30,
+        "Left practice arrow did not wrap to the last start time");
   // 普通态没有循环段。若按整个 12 帧入口循环，首尾会有两帧找不到箭头。
   for (int tick = 47; tick < 59; ++tick)
     Check(contains(frame(tick, 605), arrow, 370, 736),
@@ -1012,8 +1038,9 @@ void TestSelectorLayout(const Rom& rom, const Options& defaults,
   frame(59, 784, true);
   frame(60, 784);
   library.StorePreferences();
-  Check(options.prefs->level == 2 && menu.Page() == "start" && !library.Take(),
-        "Right setting arrow did not restore HARD");
+  Check(options.prefs->level == 2 && menu.Page() == "start" && !library.Take() &&
+            player::MenuProbe::PracticeStart(library) == 0,
+        "Right practice arrow did not wrap to zero or changed difficulty");
   menu.Key(SDLK_ESCAPE);
   frame(80);
   // 此曲的滑动标志只属于 EX EXTREME，改变难度也不能唤醒滚动条。
@@ -1278,6 +1305,9 @@ void Test(const fs::path& source, const fs::path& temporary) {
     l.ApplyPlayback(false, 2, 125);
     l.StorePreferences();
     Check(p.offset == 125, "Playback sync lost an in-range timing value");
+    l.ApplyPlayback(false, std::nullopt, 125);
+    l.StorePreferences();
+    Check(p.branch == 2, "Playlist branch overwrote the next song's default");
     Check(p.Save(temporary / "preferences.json"), "Save preferences");
     for (int id : p.playlist) {
       l.Next();

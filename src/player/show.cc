@@ -1,6 +1,7 @@
 #include "player/show.h"
 
 #include <algorithm>
+#include <cmath>
 #include <future>
 #include <iostream>
 
@@ -72,7 +73,7 @@ bool Show::OpeningReady(double time) const {
   return true;
 }
 
-void Show::LoadChart(const Rom& rom, ShowLoad* progress) {
+void Show::LoadChart(const Rom& rom, ShowLoad* progress, Purpose purpose) {
   auto& s = request.song;
   auto c = s.Choose();
   if (progress)
@@ -93,13 +94,11 @@ void Show::LoadChart(const Rom& rom, ShowLoad* progress) {
     auto chart = RhythmChart::Read(timeline.script, timeline.branch);
     if (chart.groups.empty())
       throw std::runtime_error("谱面没有可演奏的音符");
-    // 音轨零点对应 MUSIC_PLAY。只保留脚本从 TIME 0 到该指令的真实演出，
-    // 包括放音前就出现的音符。重试和离线判定共用相同的起点。
+    // 音轨零点对应 MUSIC_PLAY。未指定练习时间时从脚本零点预滚。
     lead = std::max(0., chart.music_start);
-    game = std::make_unique<RhythmGame>(
-        std::move(chart), std::min(3, request.level),
-        request.mode == Mode::kPractice,
-        request.no_fail || request.song.tutorial);
+    // 备用分支的预读时刻和离线抽帧的第一个样本都不代表练习起点。
+    const bool initial = purpose == Purpose::kPlayback && opts.samples.empty();
+    BeginRound(std::move(chart), initial ? request.start : 0.);
     if (progress)
       progress->Checkpoint(ShowLoad::kHud);
     hud = std::make_unique<RhythmHud>(rom, request.song, timeline,
@@ -134,6 +133,18 @@ SlotNames Show::LoadScene(const Rom& rom, ShowLoad* progress) {
   return outfits;
 }
 
+void Show::BeginRound(RhythmChart chart, double practice_start) {
+  game = std::make_unique<RhythmGame>(
+      std::move(chart), std::min(3, request.level),
+      request.mode == Mode::kPractice, request.no_fail || request.song.tutorial,
+      practice_start);
+}
+
+double Show::RoundStart() const {
+  // 24F396 的音乐定位以 MUSIC_PLAY 为原点。起点早于音乐时仍有一段静音预滚。
+  return game->PracticeStart() - lead;
+}
+
 double Show::LoadMedia(const Rom& rom, ShowLoad* progress, Purpose purpose) {
   const auto& s = request.song;
   if (progress)
@@ -159,8 +170,15 @@ double Show::LoadMedia(const Rom& rom, ShowLoad* progress, Purpose purpose) {
   // 开场的舞台、视频和二维图层按首次实际呈现的脚本时间预读。
   // 备用分支在目标处接管已有时钟，不能再从脚本零点开始。
   const bool alternate = purpose == Purpose::kAlternateBranch;
-  const double at =
-      game && !alternate ? -lead : std::clamp(request.start, 0., Duration());
+  if (game && !alternate && game->PracticeStart() > 0. &&
+      RoundStart() >= Duration() - .00001) {
+    // 试听音轨可能长于实际演出。越界时按有效时长重选起点，判定和画面一起回退。
+    const double limit = std::max(0., std::floor(Duration() + lead - 30.));
+    BeginRound(std::move(game->chart), limit);
+  }
+  const double at = game && !alternate
+                        ? RoundStart()
+                        : std::clamp(request.start, 0., Duration());
   if (alternate)
     return at;
   if (game && !request.rhythm_display.sing_on_miss && !audio->HasBacking())
@@ -287,7 +305,7 @@ Show::Show(Request req, const Rom& rom, const Options& options, int calibration,
     playback.frame_limit = static_cast<std::size_t>(opts.frames);
   playback.rig.SetPreset(opts.rig);
   auto& s = request.song;
-  LoadChart(rom, progress);
+  LoadChart(rom, progress, purpose);
   if (hud) {
     hud->dim = request.rhythm_display.dim;
     hud->modifier = request.rhythm_display.modifier;
@@ -381,6 +399,7 @@ void Show::ResetRound() {
   // 即使从连续播放触发重试，切换音频队列和定位舞台也必须在暂停状态下完成。
   audio->Pause(true);
   if (!game) {
+    playback.frame_rate.Clear();
     finished = false;
     movie_choice = 0;
     movie_result_since = -1.;
@@ -389,13 +408,10 @@ void Show::ResetRound() {
   }
   reset_input = true;
   hud->timing_adjusted = false;
-  auto chart = std::move(game->chart);
-  game =
-      std::make_unique<RhythmGame>(std::move(chart), std::min(3, request.level),
-                                   request.mode == Mode::kPractice,
-                                   request.no_fail || request.song.tutorial);
+  // 分支交换会带走判定对象。用本局记录的练习起点，不复用备用分支的预热时刻。
+  BeginRound(std::move(game->chart), game->PracticeStart());
   finished = new_best = false;
-  audio->Seek(-lead);
+  audio->Seek(RoundStart());
   ResetTimelineHistory();
   Pause(true);
   hud->Reset();
@@ -435,7 +451,7 @@ void Show::ResetTimelineHistory(SeekMode mode) noexcept {
     fx->particles.ResetPlayback();
   capture_clock.Reset();
   alpha_clock.Reset();
-  dof_clock.Reset();
+  post_clock.Reset();
   camera_clock.Reset();
   camera_angles.Reset();
   lyric_clock.Reset();

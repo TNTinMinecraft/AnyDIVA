@@ -164,7 +164,7 @@ void Show::Diagnostics(double t, Renderer& r) {
         ImGui::Text("音效 %d    演出者 %d    视频帧 %d", mixed_sounds,
                     actors ? int(actors->size()) : 0, uploaded);
         ImGui::TextDisabled("F4 翻页    Shift+F4 上一页    Ctrl+F1 叠加页");
-        ImGui::TextDisabled("F9 停靠    F10 复位    F12 叠加    Ctrl+F3 键位");
+        ImGui::TextDisabled("F9 移动窗口    F10 复位    F12 叠加    Ctrl+F3 键位");
         break;
       }
       case 1:
@@ -200,7 +200,7 @@ void Show::Diagnostics(double t, Renderer& r) {
         d.Overlays();
         break;
       case 9:
-        d.Performance(opts.output, s.id);
+        d.Performance(opts.output, s.id, !game);
         break;
       case 11:
         if (game)

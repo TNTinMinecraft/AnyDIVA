@@ -71,6 +71,8 @@ class Pipeline {
   bgfx::ProgramHandle BindVideo(const VideoFrame& video);
   /// 解析调试通道禁用列表。启动参数含未知通道时拒绝运行，防止无效的画质对比。
   void Configure(const std::string& omit, bool overview, bool inspect_fx);
+  /// 提交场景前声明本帧是否预览管线，以便未预览时复用临时附件。
+  void SetInspectorVisible(bool visible);
   /// 按歌曲秒数准备一个镜头，提交场景、特效和后处理。每个非空模型都必须有配对的 GPU 资源。
   /// 返回和 GPU 相同的场景视图投影，供 ImGui 骨骼、碰撞体等叠加层定位。
   SceneMatrix Render(int w, int h, int msaa, double time, const float* view,

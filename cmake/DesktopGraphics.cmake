@@ -35,6 +35,9 @@ target_compile_definitions(diva_window PUBLIC SDL_MAIN_HANDLED)
 target_link_libraries(diva_window PUBLIC SDL2::SDL2-static bgfx)
 if(WIN32)
   target_compile_definitions(diva_window PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+elseif(ANDROID)
+  # bgfx 的 GLES 后端由播放器和独立 UI 测试共用。
+  target_link_libraries(diva_window PUBLIC EGL GLESv3)
 endif()
 
 if(ANYDIVA_DESKTOP_PROBE_ONLY OR BUILD_TESTING)

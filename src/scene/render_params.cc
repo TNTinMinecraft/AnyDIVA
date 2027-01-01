@@ -1023,18 +1023,39 @@ struct Preset {
   T values;
 };
 
+// 定位时按谱面 60 Hz 重建缓存。新指令在任务更新前提交，恰好在末拍
+// 中断时旧目标还没有入缓存。实播则由主视口记录实际完成的预设。
+template <class Keys>
+std::size_t PreviousPreset(const Keys& keys, double seconds) {
+  if (keys.empty())
+    return 0;
+  const auto& last = keys.back();
+  const double frames = (seconds - last.time) * 60.;
+  return frames > std::max(0, last.values.transition) + 1e-6 ? keys.size()
+                                                            : last.source;
+}
+
+constexpr RenderParams::BloomPreset kDefaultBloom{};
+constexpr RenderParams::ColorPreset kDefaultColor{
+    1, 1, 1, 1, {1, 1, 1}, 1, 0, 0};
+
+struct BloomKey {
+  double time;
+  RenderParams::BloomPreset values;
+  std::size_t source;
+};
+
 // 0x268940 将 Gamma 与 Contrast 的和换算为每通道的输入区间，再由 0x4A06E0 求逆。
 // 颜色预设来自 cc.txt，和最终色调映射使用的全局 gamma 是两组独立参数。
 struct ColorKey {
   double time;
   RenderParams::ColorPreset values;
+  std::size_t source;
   RGB scale{1, 1, 1}, offset{};
-  double tone_until = std::numeric_limits<double>::infinity();
-  double saturation_until = std::numeric_limits<double>::infinity();
 
   // 预计算逐色变换，避免每帧重复求幂。异常的退化区间按 TONE_TRANS 规则整体复位。
-  explicit ColorKey(const RenderParams::ColorPreset& row)
-      : time(row.start), values(row) {
+  ColorKey(const RenderParams::ColorPreset& row, std::size_t previous)
+      : time(row.start), values(row), source(previous) {
     for (int i = 0; i < 3; ++i) {
       float g = row.gamma[i] + row.contrast;
       if (std::abs(g - 2.f) <= 1.e-6f)
@@ -1050,6 +1071,17 @@ struct ColorKey {
       scale[i] = 1.f / (high - low);
       offset[i] = -low * scale[i];
     }
+  }
+
+  // 2686F0 先混合六个表值，再走 268940 的非线性转换。色相和亮度不参与。
+  ColorKey Blend(const RenderParams::ColorPreset& from, float weight) const {
+    auto row = values;
+    row.saturation = std::lerp(from.saturation, row.saturation, weight);
+    row.exposure = std::lerp(from.exposure, row.exposure, weight);
+    row.contrast = std::lerp(from.contrast, row.contrast, weight);
+    for (int i = 0; i < 3; ++i)
+      row.gamma[i] = std::lerp(from.gamma[i], row.gamma[i], weight);
+    return ColorKey(row, source);
   }
 };
 
@@ -1082,8 +1114,9 @@ struct RenderParamTrack::Data {
   float brightness;
   std::vector<Shot> fields;
   std::vector<Transition> focus;
-  std::vector<Preset<RenderParams::BloomPreset>> bloom;
+  std::vector<BloomKey> bloom;
   std::vector<ColorKey> colors;
+  std::vector<Preset<std::size_t>> tone_writes, saturation_writes;
   std::vector<Preset<float>> shadow_range;
 
   // 先建独立的预设和归档索引，再将镜头与场次绑定到时间轴。
@@ -1107,8 +1140,8 @@ struct RenderParamTrack::Data {
         ReadText(directory / "dof.txt"),
         [&](auto& w) {
           if (int id = Integer(w[0]); id >= 0)
-            table[id] = {Number(w[1]), Number(w[2]), Number(w[3]),
-                         Number(w[4])};
+            table.try_emplace(id, Focus{Number(w[1]), Number(w[2]),
+                                        Number(w[3]), Number(w[4])});
         },
         true);
     Transition current;
@@ -1121,12 +1154,14 @@ struct RenderParamTrack::Data {
         continue;
       }
       const auto it = table.find(cue.id);
-      current.from = current.At(cue.time);
-      // 连续播放使用已提交的上一拍。定位没有该历史，用前一名义帧的镜头补起值。
-      const double previous = cue.time - 1. / 60.;
-      if (focus.empty() || !current.Covers(previous)) {
-        if (auto lens = CameraFocus(previous))
-          current.from = lens->value;
+      if (cue.time != current.origin) {
+        current.from = current.At(cue.time);
+        // 连续播放使用已提交的上一拍。定位没有该历史，用前一名义帧的镜头补起值。
+        const double previous = cue.time - 1. / 60.;
+        if (focus.empty() || !current.Covers(previous)) {
+          if (auto lens = CameraFocus(previous))
+            current.from = lens->value;
+        }
       }
       current.origin = cue.time;
       current.frames = cue.frames;
@@ -1156,14 +1191,14 @@ struct RenderParamTrack::Data {
     Rows(
         ReadText(directory / "bloom.txt"),
         [&](auto& w) {
-          if (int id = Integer(w[0]); id >= 0)
+          if (int id = Integer(w[0]); id >= 0 && !bp.contains(id))
             bp[id] = {Triple(w), Triple(w, 4), Number(w[7]), 0, 0};
         },
         true);
     Rows(
         ReadText(directory / "cc.txt"),
         [&](auto& w) {
-          if (int id = Integer(w[0]); id >= 0)
+          if (int id = Integer(w[0]); id >= 0 && !cp.contains(id))
             cp[id] = {Number(w[1]),
                       Number(w[2]),
                       Number(w[3]),
@@ -1182,60 +1217,122 @@ struct RenderParamTrack::Data {
         continue;
       auto a = timeline.script.Args(c);
       double t = timeline.script.AudioTime(c, timeline.branch);
-      // 53 和 54 可以独立重写 94 的两个槽。同帧时以脚本内最后一次写入为准。
+      // 53、54 分别重写对应槽，但不会停掉 94 仍在运行的控制器。
       if (!colors.empty()) {
-        auto& last = colors.back();
         if (c.op == 53)
-          last.tone_until = std::min(last.tone_until, t);
+          tone_writes.push_back({t, colors.size()});
         if (c.op == 54)
-          last.saturation_until = std::min(last.saturation_until, t);
+          saturation_writes.push_back({t, colors.size()});
       }
       if (c.op == 86)
         shadow_range.push_back({t, a[0] * .001f});
       if (c.op == 93) {
         // 0x269A80 查找失败返回 0xDAD89C，全零记录不会继承上次的辉光。
-        auto b = bp.contains(a[0]) ? bp.at(a[0]) : RenderParams::BloomPreset{};
+        auto b = bp.contains(a[0]) ? bp.at(a[0]) : kDefaultBloom;
         b.transition = a[1];
         b.start = t;
-        bloom.push_back({t, b});
+        bloom.push_back({t, b, PreviousPreset(bloom, t)});
       }
       if (c.op == 94) {
         // 0x269A50 的默认记录 0xDAD878 为八个 1，Gamma + Contrast 正好为 2。
-        auto color = cp.contains(a[1]) ? cp.at(a[1])
-                                       : RenderParams::ColorPreset{
-                                             1, 1, 1, 1, {1, 1, 1}, 1, 0, 0};
+        auto color = cp.contains(a[1]) ? cp.at(a[1]) : kDefaultColor;
         color.transition = a[2];
         color.start = t;
-        colors.emplace_back(color);
+        colors.emplace_back(color, PreviousPreset(colors, t));
       }
     }
   }
 
-  // 0x2686F0 / 0x2689F0 的零时长预设只写入一次。曝光和辉光强度与 A3DA 共用目标，
-  // 保留当前场次显式动画，并在切换场次后沿用新舞台基值。饱和度及逐色变换使用独立槽 1。
-  void ApplyPresets(RenderParams& p, double t, const Shot* shot) const {
+  // 换分支须重置时钟。旧分支的游标越界时也按直接定位处理。
+  bool InRange(const PostProcessClock& clock) const {
+    return clock.next_ <= focus.size() && clock.bloom_.next <= bloom.size() &&
+           clock.color_.next <= colors.size();
+  }
+
+  // 2686F0、2689F0 先取样再推进。中断不会存下半途的画面，严格越过终点
+  // 才缓存目标。负时长最终缓存新记录，但当前画面保留旧值。
+  using Step = PostProcessClock::PresetStep;
+  template <class Keys>
+  static void AdvancePreset(const Keys& keys, Step& state, double t, float step,
+                            bool seek) {
+    if (keys.empty())
+      return;
+    if (seek) {
+      state.next = After(keys, t) - keys.begin();
+      if (!state.next)
+        return;
+      const auto& key = keys[state.next - 1];
+      state.source = key.source;
+      state.progress = float((t - key.time) * 60.);
+    } else if (state.next < keys.size() && keys[state.next].time <= t) {
+      if (state.progress < 0.f)
+        state.source = state.next;
+      // 同一次派发中的多个目标在任务更新前反复替换，只有最后一个能写入。
+      do {
+        ++state.next;
+      } while (state.next < keys.size() && keys[state.next].time <= t);
+      state.progress = 0.f;
+    }
+    if (state.progress < 0.f)
+      return;
+    const auto& key = keys[state.next - 1];
+    const int length = key.values.transition;
+    state.weight = length > 0 ? std::min(1.f, state.progress / length)
+                              : float(length == 0);
+    state.written =
+        seek ? std::min(t, key.time + std::max(0, length) / 60.) : t;
+    state.progress += step;
+    if (state.progress > length)
+      state.progress = -1.f;
+  }
+
+  // 曝光和辉光强度与 A3DA 共用目标。保留当前场次显式动画，切场后只延续
+  // 仍有新写入的过渡。饱和度及逐色变换使用独立槽 1。
+  void ApplyPresets(RenderParams& p, double t, const Shot* shot,
+                    const PostProcessClock* clock) const {
     const auto* clip = shot ? shot->clip : nullptr;
     if (auto k = After(shadow_range, t); k != shadow_range.begin())
       p.shadow_range = k[-1].values;
-    if (auto k = After(bloom, t); k != bloom.begin()) {
-      const auto& key = k[-1];
+    if (bloom.empty() && colors.empty())
+      return;
+    Step b, c;
+    if (clock) {
+      b = clock->bloom_;
+      c = clock->color_;
+    } else {
+      AdvancePreset(colors, c, t, 1.f, true);
+      AdvancePreset(bloom, b, t, 1.f, true);
+    }
+    if (b.next) {
+      const auto& key = bloom[b.next - 1];
       p.bloom_preset = key.values;
-      if (!shot || key.time >= shot->time) {
+      if (!shot || b.written >= shot->time) {
+        const auto& from =
+            b.source ? bloom[b.source - 1].values : kDefaultBloom;
         for (int i = 0; i < 3; ++i)
           if (!clip || !clip->intensity[i].present)
-            p.bloom_intensity[i] = key.values.color[i];
+            p.bloom_intensity[i] =
+                std::lerp(from.color[i], key.values.color[i], b.weight);
       }
     }
-    if (auto k = After(colors, t); k != colors.begin()) {
-      const auto& key = k[-1];
+    if (c.next) {
+      const auto& key = colors[c.next - 1];
       p.color_preset = key.values;
-      if ((!shot || key.time >= shot->time) && !p.authored_exposure)
-        p.exposure = key.values.exposure * 2.f;
-      if (t < key.saturation_until)
-        p.saturation = key.values.saturation;
-      if (t < key.tone_until) {
-        p.tone_scale = key.scale;
-        p.tone_offset = key.offset;
+      const auto& from = c.source ? colors[c.source - 1].values : kDefaultColor;
+      const auto sample = c.weight == 1.f ? key : key.Blend(from, c.weight);
+      if ((!shot || c.written >= shot->time) && !p.authored_exposure)
+        p.exposure = sample.values.exposure * 2.f;
+      // 对瞬时预设保留原脚本的同拍写入顺序，过渡中的下一次更新会重写槽。
+      auto applies = [&](const auto& writes) {
+        auto it = After(writes, t);
+        return it == writes.begin() || it[-1].values != c.next ||
+               (key.values.transition > 0 && it[-1].time <= c.written);
+      };
+      if (applies(saturation_writes))
+        p.saturation = sample.values.saturation;
+      if (applies(tone_writes)) {
+        p.tone_scale = sample.scale;
+        p.tone_offset = sample.offset;
       }
     }
   }
@@ -1369,11 +1466,11 @@ struct RenderParamTrack::Data {
       p.tone_scale = vec(visual.tone->scale);
     }
     if (visual.saturation)
-      p.saturation = std::clamp(*visual.saturation, 0.f, 4.f);
-    // 原版先将 PSE X 限制在 0.1..1，构造 YCC 查表坐标时仍需保留该值。
+      p.saturation = *visual.saturation;
+    // 4A42AA、4A4588 分别限制 PSE 的两个倍率。X 还用于构造 YCC 查表坐标。
     if (visual.pse) {
       p.pse_exposure_scale = std::clamp((*visual.pse)[0], .1f, 1.f);
-      p.gamma = std::clamp(p.gamma * (*visual.pse)[1], .1f, 4.f);
+      p.gamma *= std::clamp((*visual.pse)[1], .1f, 1.f);
     }
     auto apply = [&](ActorLight& light, int slot, std::optional<int> id,
                      std::optional<DscVector> position) {
@@ -1451,16 +1548,27 @@ RenderParamTrack::RenderParamTrack(const Rom& rom, const Song& song,
     : data_(std::make_shared<Data>(rom, song, tl)) {
 }
 
-void RenderParamTrack::AdvanceFocus(DofClock& clock, double seconds,
-                                    float step) const {
-  if (!data_ || data_->focus.empty() || !std::isfinite(seconds) ||
-      !std::isfinite(step) || step < 0.f || clock.last_ == seconds)
+void RenderParamTrack::AdvancePost(PostProcessClock& clock, double seconds,
+                                   float step) const {
+  if (!data_ || !std::isfinite(seconds) || !std::isfinite(step) || step < 0.f)
     return;
-  const bool seek = !clock.last_ || seconds < *clock.last_;
   const auto& keys = data_->focus;
+  if (keys.empty() && data_->colors.empty() && data_->bloom.empty())
+    return;
+  const bool seek = !clock.last_ || seconds < *clock.last_ ||
+                    !data_->InRange(clock);
+  if (!seek && clock.last_ == seconds)
+    return;
+  if (seek)
+    clock.Reset();
+  clock.last_ = seconds;
+  Data::AdvancePreset(data_->colors, clock.color_, seconds, step, seek);
+  Data::AdvancePreset(data_->bloom, clock.bloom_, seconds, step, seek);
+  // 只有 95 需要历史镜头值。没有该指令时由 Sample 一次读取镜头及辅助轨。
+  if (keys.empty())
+    return;
   const auto lens = data_->CameraFocus(seconds);
   if (seek) {
-    clock.Reset();
     const auto state = data_->FocusAt(seconds, lens);
     clock.enabled_ = state.enabled;
     clock.value_ = state.value;
@@ -1481,23 +1589,20 @@ void RenderParamTrack::AdvanceFocus(DofClock& clock, double seconds,
         continue;
       clock.from_ = clock.value_;
       clock.progress_ = 0.f;
-      if (!key.frames)
-        clock.value_ = key.to;
     }
     if (lens) {
       clock.enabled_ = lens->enabled;
       clock.value_ = lens->value;
     }
   }
-  clock.last_ = seconds;
-  if (clock.progress_ < 0.f)
-    return;
-  // 2685D0 在镜头之后写四个参数。结束时保持终值一拍，不覆盖镜头开关。
-  const auto& current = keys[clock.next_ - 1];
-  clock.value_ = current.Interpolate(clock.from_, clock.progress_);
-  clock.progress_ += step;
-  if (clock.progress_ > current.frames)
-    clock.progress_ = -1.f;
+  if (clock.progress_ >= 0.f) {
+    // 2685D0 在镜头之后写四个参数。结束时保持终值一拍，不覆盖镜头开关。
+    const auto& current = keys[clock.next_ - 1];
+    clock.value_ = current.Interpolate(clock.from_, clock.progress_);
+    clock.progress_ += step;
+    if (clock.progress_ > current.frames)
+      clock.progress_ = -1.f;
+  }
 }
 
 float RenderParamTrack::AetOpacity(double seconds, bool toon) const {
@@ -1527,7 +1632,7 @@ bool RenderParamTrack::StageVisible(double seconds) const {
 RenderParams RenderParamTrack::Sample(std::string_view stage, double t,
                                       bool toon, bool scatter,
                                       bool alternate_lighting,
-                                      const DofClock* clock) const {
+                                      const PostProcessClock* clock) const {
   // 43B3BF 查询全局画风和 b9。现有演奏抓帧的 b9 为零，ADP 仍按 MM 独立求值。
   RenderParams p;
   if (!data_ || !std::isfinite(t))
@@ -1556,13 +1661,14 @@ RenderParams RenderParamTrack::Sample(std::string_view stage, double t,
     p.reflection = false;
   }
   const auto* active = field == d.fields.begin() ? nullptr : &field[-1];
-  const bool playback = clock && clock->last_ == t;
-  const auto lens = d.CameraFocus(t, &p, !playback);
-  const auto state = playback ? FocusState{clock->value_, clock->enabled_}
-                              : d.FocusAt(t, lens);
+  const bool playback = clock && clock->last_ == t && d.InRange(*clock);
+  const bool live_focus = playback && !d.focus.empty();
+  const auto lens = d.CameraFocus(t, &p, !live_focus);
+  const auto state = live_focus ? FocusState{clock->value_, clock->enabled_}
+                                : d.FocusAt(t, lens);
   const auto& focus = state.value;
   d.ApplyVisual(p, t, active);
-  d.ApplyPresets(p, t, active);
+  d.ApplyPresets(p, t, active, playback ? clock : nullptr);
   // 阴影与 IBL 都使用当前人物主光。静态舞台可由探针定向，LIGHT、A3DA 和本舞台 DSC 可显式改向。
   p.shadow_direction = p.character.direction;
   if (!p.probe)

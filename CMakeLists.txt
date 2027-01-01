@@ -147,7 +147,7 @@ if(ANDROID AND ANYDIVA_ANDROID_CATALOG)
     PROPERTIES INCLUDE_DIRECTORIES "${sdl_SOURCE_DIR}/src")
   add_library(anydiva_catalog SHARED android/app/src/main/cpp/catalog.cc
     android/app/src/main/cpp/main.cc)
-  target_link_libraries(anydiva_catalog PRIVATE diva_desktop android log EGL GLESv3)
+  target_link_libraries(anydiva_catalog PRIVATE diva_desktop android log)
   # SDLActivity 从应用库查找 SDL_main，SDL 自己在 JNI_OnLoad 注册所有 Java 方法。
   target_link_options(anydiva_catalog PRIVATE "-Wl,-u,JNI_OnLoad" "-Wl,-u,Java_org_libsdl_app_HIDDeviceManager_HIDDeviceRegisterCallback"
     "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/cpp/exports.map")

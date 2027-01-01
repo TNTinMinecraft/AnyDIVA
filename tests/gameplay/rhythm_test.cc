@@ -160,6 +160,15 @@ void ScriptTests() {
             !cmds[6].Enabled(1) && cmds[6].Enabled(2) && cmds[7].Enabled(1) &&
             cmds[8].Enabled(1) && cmds[9].Enabled(1),
         "branch control");
+  // 分支内的 PV_END 对两条路线都封组并终止。尾部 TARGET 仍可供原始指令审计。
+  auto tail = Decode({h, 1, 0, 25, 58, 500, 6, 1, 0, 0, 0, 0, 0, 0,
+                      65, 2, 32, 65, 0, 6, 2, 0, 0, 0, 0, 0, 0, 0});
+  for (int branch : {1, 2}) {
+    const auto chart = RhythmChart::Read(tail, branch);
+    Check(tail.commands.size() == 9 && chart.targets == 1 &&
+              chart.groups.size() == 1 && chart.groups[0].Mask() == 2,
+          "PV_END failed to flush or accepted a trailing target");
+  }
   auto equal = Decode(
       {0x10101514, 1, 0, 25, 1, 100, 14, 1, 1, 100, 14, 2, 1, 101, 32, 0});
   Check(equal.LastAt(.001, 1) == 5 && equal.LastAt(.00099, 1) == 1,
@@ -236,6 +245,33 @@ void ScriptTests() {
           timing.groups[1].flags == 7 &&
           timing.groups[1].notes.front().Flight(1) == std::pair{5.f, 3.f},
       "late timing changes, pre-roll, repeated TIME, stable hit order, flight");
+
+  // 28 和 58 最后一次有效写入决定预扫到达。播放端在首个 TARGET 就取值。
+  auto speeds = RhythmChart::Read(Decode(
+      {h, 1, 0, 25, 58, 650, 28, 120, 3, 58, -1, 6, 1, 0, 0, 0, 0, 0, 0,
+       1, 300000, 6, 0, 0, 0, 0, 0, 0, 0, 58, 500,
+       1, 400000, 58, -1, 6, 2, 0, 0, 0, 0, 0, 0, 0}));
+  Check(speeds.groups.size() == 3 && speeds.groups[0].from_bar &&
+            speeds.groups[0].hit == 2. && speeds.groups[0].flight_seconds == 2.f &&
+            !speeds.groups[1].from_bar && speeds.groups[1].hit == 3.5 &&
+            speeds.groups[1].flight_seconds == 2.f &&
+            speeds.groups[2].hit == 4.5 && speeds.groups[2].flight_seconds == .5f,
+        "BAR_TIME_SET and TARGET_FLYING_TIME precedence or dispatch timing");
+
+  // 58(0) 只让本组的预扫到达沿用 650 ms。实时派发和区间比较立即使用零。
+  const auto reset = Decode(
+      {h, 1, 0, 25, 58, 650, 1, 50000, 6, 0, 0, 0, 0, 0, 0, 0,
+       1, 100000, 82, 1, 58, 0, 6, 1, 0, 0, 0, 0, 0, 0,
+       1, 110000, 82, 3, 1, 200000, 6, 2, 0, 0, 0, 0, 0, 0, 0});
+  RhythmGame zero(RhythmChart::Read(reset, 1, 0), 0, true, false, 1.);
+  const auto& groups = zero.chart.groups;
+  Check(groups.size() == 3 && !groups[0].bonus && groups[1].bonus &&
+            groups[1].hit == 1.65 && groups[1].flight_seconds == 0.f &&
+            groups[2].hit == 2. && !groups[2].bonus,
+        "explicit zero flight lost its independent interval or history");
+  zero.AdvanceFrame(1., 0.f, {}, 16);
+  Check(zero.Active(1) && zero.Remaining(1, 1.) == 0.f,
+        "explicit zero flight fell back to pre-scan time at dispatch");
 
   // 到达时刻恰等于闭区间末端。EDIT_MODE_SELECT 只有事件参数，
   // MODE_SELECT 即使指定位掩码也只在 EASY/NORMAL 打开。

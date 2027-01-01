@@ -22,6 +22,7 @@
 #include "pipeline/pipeline.h"
 #include "pipeline/render.h"
 #include "pipeline/shadow_fit.h"
+#include "pipeline/stage_bounds.h"
 #include "pipeline/stage_monitor.h"
 #include "pipeline/targets.h"
 #include "scene/ibl.h"
@@ -109,7 +110,7 @@ struct Pipeline::Impl {
       bias{"u_bias"}, bloom{"u_bloom"}, fade{"u_fade"};
 
   // 场景目标、亮度历史以及按 GPU 帧号延迟回读的诊断数据。
-  bgfx::VertexLayout layout;
+  pipeline_detail::ScreenTriangle screen_triangle;
   TextureId lut = BGFX_INVALID_HANDLE, white = BGFX_INVALID_HANDLE;
   std::array<Target, kCount> target;
   PipelineSettings opt;
@@ -141,20 +142,19 @@ struct Pipeline::Impl {
   float shadow_vp[16]{}, view_projection[16]{};
   int w{}, h{}, x{}, y{}, out_w{}, out_h{}, scale{}, msaa{}, requested{};
   bool flip{}, homogeneous{}, shadows{}, reflections{}, sss{}, outline{}, dof{},
-      measure{};
+      measure{}, bloom_active{};
   Format::Enum shadow_format = Format::RG32F;
   pipeline_detail::ShadowAnchor shadow_anchor;
   pipeline_detail::ShadowLayout shadow_layout;
   V shadow_clip_delta{};
   int shadow_size = 1024;
   View selected = kResolve;
-  bool show_aux{}, overview{}, inspect_fx{};
+  bool show_aux{}, overview{}, inspect_fx{}, inspecting{};
   View history = kHistoryA;
+  // 取景回放可临时覆盖均值纹理。恢复主历史索引时不能同时恢复这个标记。
+  View averaged_history = kCount;
   pipeline_detail::ExposureHistory exposure_history;
   int camera_cue = -1;
-  // ResetFrame 在知道当前镜头类型前只记录上一帧是否缺少主 Present。
-  // 编辑镜头的临时缺帧保留测光历史，普通装载缺帧仍重新开始测光。
-  bool missing_present{};
   V reflection_color{1, 1, 1, 1};
 
   // 雪片顶点可能超过 65535。特效用独立缓冲，避免挤占 ImGui、Morph 和后处理的临时空间。
@@ -257,6 +257,16 @@ struct Pipeline::Impl {
   // 舞台、角色与衣料
   struct BatchMaterial;
   struct Instance;
+  // 每条管线独立复用透明队列的容量。元素的完整类型只在 materials.cc 中可见。
+  struct DrawQueue {
+    struct Pending;
+    std::vector<BatchMaterial> materials;
+    std::vector<Pending> pending;
+    std::vector<pipeline_detail::BlendOrder> order;
+    DrawQueue();
+    ~DrawQueue();
+  } draw_queue;
+
   // 在当前帧内以 Morph 顶点数组为键复用临时缓冲。空间不足时交由基础网格绘制。
   const bgfx::TransientVertexBuffer* MorphBuffer(const SceneSurface& surface,
                                                  const Geometry& gpu);
@@ -343,8 +353,9 @@ struct Pipeline::Impl {
   View ApplySurfaceEffects();
   // 在固定分辨率的亮度金字塔上分别生成自动测光和多尺度辉光输入。
   void ReduceBrightness(View current, int width, int height);
-  // 时间倒退或跳过 250 ms 时重新初始化 32 个采样位置，暂停不重复计入同一帧。
-  void UpdateExposure(double time);
+  // 根据曝光采样和辉光需求安排一次缩图，暂停时不重复计入同一帧。
+  void PrepareBrightness(View current, int width, int height, double time);
+  void AverageExposure();
   // 由亮度金字塔构建宽、中、窄三组模糊结果。
   void BuildBloom(int width, int height);
   // 结合曝光、辉光、背景视频和原始色调曲线输出到 RGBA8。

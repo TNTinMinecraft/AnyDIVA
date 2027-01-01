@@ -46,6 +46,13 @@ void Check(bool ok, const char* message) {
 // 复核两个原版内部分辨率、临界尺寸、奇数输入和预缩上限。
 void TestBrightnessPlan() {
   using anydiva::pipeline_detail::PlanBrightness;
+  using anydiva::pipeline_detail::NeedsBloom;
+  Check(!NeedsBloom(false, true, 1, {1, 1, 1}) &&
+            !NeedsBloom(true, false, 0, {1, 1, 1}) &&
+            !NeedsBloom(true, false, 1, {0, -1, 0}) &&
+            NeedsBloom(true, false, 1, {0, 0, .001f}) &&
+            NeedsBloom(true, true, 0, {}),
+        "Bloom filtering did not follow effective RGB gain or preview");
   for (bool toon : {false, true}) {
     const int factor = toon ? 2 : 1;
     const auto hd = PlanBrightness(1920, 1088, toon);
@@ -274,6 +281,35 @@ void TestAudioJitter() {
       Check(10 - meter.timestamps[meter.next] < 1.1, "stale history");
     }
   }
+}
+
+// 主镜头和离屏补拍可使用不同类型的镜头。
+void TestMissingPresent() {
+  using Step = ExposureHistory::ProbeStep;
+  const ExposureView camera{8, {0, 0, 0}, {0, 0, 1}};
+  ExposureHistory meter;
+  meter.Advance(1., camera, 30);
+  meter.Advance(1.04, camera, 30);
+  meter.missing_present = true;
+  meter.BeginView(false, true);
+  Check(meter.valid && meter.missing_present, "photo consumed main view gap");
+  meter.BeginView(true, false);
+  Check(!meter.missing_present &&
+            meter.NextProbeStep(1.04, 30, false) == Step::kHold &&
+            meter.Advance(1.04, camera, 30) == ExposureHistory::kHold &&
+            meter.Advance(1.08, camera, 30) == 1,
+        "edit camera lost exposure after a missing present");
+  meter.missing_present = true;
+  meter.BeginView(true, true);
+  meter.BeginView(false, false);
+  Check(meter.NextProbeStep(1.12, 30, false) == Step::kRestart &&
+            meter.Advance(1.12, camera, 30) == ExposureHistory::kSeed,
+        "ordinary view retained pre-load exposure");
+  meter.valid = false;
+  meter.missing_present = true;
+  meter.BeginView(true, false);
+  Check(meter.Advance(1.16, camera, 30) == ExposureHistory::kSeed,
+        "edit camera restored stale exposure after a seek");
 }
 
 // 无上限模式逐次推进写指针。
@@ -545,6 +581,7 @@ int main() {
   TestStageTransition();
   TestDelayedCut();
   TestStalledPresentation();
+  TestMissingPresent();
   TestCursor();
   TestMeterPulse();
   TestCadence();

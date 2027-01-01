@@ -24,6 +24,7 @@
 #include "scene/stage_clock.h"
 #include "scene/stage_memory.h"
 #include "scene/stages.h"
+#include "scene/view_camera.h"
 
 using namespace anydiva;
 namespace fs = std::filesystem;
@@ -669,6 +670,44 @@ static void PatternFixture() {
           "failed decode evicted valid slot");
 }
 
+// 视频重定位同时核对编号与名称。脚本槽、实时监视器、原表直接命中的视频优先。
+static void RelocatedMovieFixture() {
+  StageScene scene;
+  for (int i = 0; i < 5; ++i) {
+    auto& image = scene.images.emplace_back();
+    image.name = "F_DIVA_STGTEST_AM_FB04";
+    image.width = image.height = 512;
+    image.rom_texture_id = 500123;
+    scene.batches.emplace_back().image = i;
+  }
+  scene.images[1].rom_texture_id = 500124;
+  scene.images[2].name = "F_DIVA_STGTEST_AM_FB05";
+  scene.images[3].cube = true;
+  scene.batches[4].material.frame_slot = 2;
+  auto& material = scene.batches.front().material;
+  material.second_image = material.opacity_image = 0;
+  material.opacity_frame_slot = SceneMaterial::kStageMonitorSlot;
+  scene.movie_image = 1;
+  scene_detail::BindRelocatedMovie(scene, "STGTEST", 123);
+  Require(scene.movie_image == 1 && material.frame_slot < 0,
+          "relocated movie replaced the declared screen");
+  scene.movie_image = -1;
+  scene_detail::BindRelocatedMovie(scene, "STGOTHER", 123);
+  scene_detail::BindRelocatedMovie(scene, "STGTEST", -1);
+  Require(scene.movie_image < 0 && material.frame_slot < 0,
+          "movie bound by id alone or without a declared video");
+  scene_detail::BindRelocatedMovie(scene, "stgtest", 123);
+  Require(scene.movie_image == 0 &&
+              material.frame_slot == SceneMaterial::kMovieFrameSlot &&
+              material.second_frame_slot == SceneMaterial::kMovieFrameSlot &&
+              material.opacity_frame_slot == SceneMaterial::kStageMonitorSlot &&
+              scene.batches[1].material.frame_slot < 0 &&
+              scene.batches[2].material.frame_slot < 0 &&
+              scene.batches[3].material.frame_slot < 0 &&
+              scene.batches[4].material.frame_slot == 2,
+          "movie relocation crossed a stage, texture, or reserved slot");
+}
+
 // 首帧、暂停、跳转、换舞台和重开曲目均不应读取失效内容或反馈到同一张纹理。
 static void StageMonitorFixture() {
   pipeline_detail::StageMonitor monitor;
@@ -999,6 +1038,84 @@ static void MovieFixtures(const Rom& rom) {
               << " t=" << seconds << " mode=" << screen.mode
               << " bindings=" << count << '\n';
   }
+}
+
+// 需另装 X Song Pack。以实播相邻拍的局部帧和步长核对回绕，避免用脚本秒数
+// 反推原版的显示节奏。场次 115 的屏幕则按 DSC 音轨时钟检查，与图案循环无关。
+static void Pv800Screens(const Rom& rom) {
+  const auto* source = rom.Find(800);
+  const auto* chart = source ? source->Choose("HARD", 0) : nullptr;
+  Require(chart && source->mod_definition && source->HasMovie(),
+          "Missing X Song Pack PV800 HARD or movie");
+  auto song = source->ForChart(*chart);
+  auto tl = ChartTimeline::Load(chart->path, 1, song.edit);
+  auto scene = StageScene::Load(rom, song, song.fields.at(31), &tl);
+  StageClock clock;
+  clock.Advance(tl, 14.7);
+  clock.Advance(tl, 36.705409, 118.946434f);
+  auto sample = [&](double time, float step, std::string_view mob,
+                    float glow_u, float panel_v) {
+    clock.Advance(tl, time, step);
+    scene.Sample(31, time, time, &clock);
+    bool crowd = false, screen = false, glow = false, panel = false;
+    for (const auto& b : scene.batches) {
+      if (b.image < 0 || b.surfaces.empty())
+        continue;
+      const auto& surface = b.surfaces.front();
+      const auto& base = scene.images.at(b.image);
+      const auto& selected =
+          surface.image < 0 ? base : scene.images.at(surface.image);
+      if (base.name == "F_DIVA_STGPV800_OK_MOB_A_000")
+        crowd = selected.name == mob;
+      if (base.name == "F_DIVA_STGPV800_C_MONITOR_000")
+        screen = selected.name == "F_DIVA_STGPV800_C_MONITOR_030";
+      if (base.name == "F_DIVA_STGPV800_SS_GLOW_COL")
+        glow = std::abs(surface.uv[2] - glow_u) < .00001f;
+      if (base.name == "F_DIVA_STGPV800_SS_HAKKOU01_COL")
+        panel = std::abs(surface.uv[5] - panel_v) < .00001f;
+    }
+    Require(crowd && screen && glow && panel, "PV800 pattern/UV wrap");
+  };
+  sample(36.722906, 1.04784f, "F_DIVA_STGPV800_OK_MOB_A_029", -.50206816f,
+         -2.0082726f);
+  sample(36.738811, .95730f, "F_DIVA_STGPV800_OK_MOB_A_000", -.50607353f,
+         -2.0242941f);
+  const auto [seconds, display] = tl.MovieAt(170.);
+  Require(display == 2 && std::abs(seconds - 24.86667) < .00001 &&
+              song.GetVideoLayer(display) == VideoLayer::kTextureOnly,
+          "PV800 texture-only movie clock");
+  scene.Sample(115, 170., 170.);
+  Require(scene.movie_image >= 0 &&
+              scene.images.at(scene.movie_image).name ==
+                  "F_DIVA_STGPV800_AM_FB04",
+          "PV800 FB04 target");
+  int bound = 0, visible = 0;
+  for (const auto& b : scene.batches) {
+    if (b.material.frame_slot != SceneMaterial::kMovieFrameSlot)
+      continue;
+    Require(b.image >= 0 && scene.images.at(b.image).rom_texture_id == 572103,
+            "PV800 movie leaked onto another screen");
+    ++bound;
+    if (!b.transforms.empty())
+      ++visible;
+  }
+  Require(bound == 4 && visible == 2, "PV800 visible FB04 instances");
+  // 眼点与目标来自同一实播的机位表。纵向视场角独立按 CAMPV800_BASE
+  // 的 10191–10211 帧水平视角 Hermite 曲线和 1.76471 宽高比换算。
+  auto cameras = CameraTrack::Load(rom.root, song);
+  auto check_view = [&](double time, float y, float x, float fov) {
+    const auto view = ResolveCamera(tl, cameras, time, false);
+    Require(std::abs(view.eye.x + 5.240549f) < .0001f &&
+                std::abs(view.eye.y - y) < .0001f &&
+                std::abs(view.eye.z - 10.37789f) < .0001f &&
+                std::abs(view.target.x - x) < .0001f &&
+                std::abs(view.fov - fov) < .00002f,
+            "PV800 movie camera position or zoom");
+  };
+  check_view(169.993416, .8300994f, -3.9764056f, .431305f);
+  check_view(170.017347, .8302454f, -3.9885864f, .406077f);
+  std::cout << "PV800 pattern 29 -> 0, movie=" << seconds << "s bound="
+            << bound << " visible=" << visible << " zoom OK\n";
 }
 
 // 按原版 cb2[22:23] 校验主图 UV。先在相同网格上检查 ROM 静态矩阵，
@@ -1506,6 +1623,36 @@ static void DamagedStage(const Rom& source) {
   fs::remove(rom.root);
 }
 
+// PV272 的原舞台与 CLONE1 共用归档。切场和倒跳都要更新可见名称，不重载网格。
+static void StageAliases(const Rom& rom) {
+  const auto* source = rom.Find(272);
+  Require(source, "PV272 missing");
+  Song song;
+  song.id = source->id;
+  const auto& clone = source->fields.at(1);
+  const auto& original = source->fields.at(78);
+  Require(clone != original && !rom.StagePath(clone).empty() &&
+              rom.StagePath(clone) == rom.StagePath(original),
+          "PV272 shared stage fixture");
+  song.fields = {{1, clone}, {78, original}, {80, clone}};
+  ChartTimeline timeline;
+  timeline.fields = {{0, 1}, {1, 78}, {2, 79}, {3, 80}};
+  Stages stages(rom, song, timeline);
+  auto* first = stages.Sample(0, true);
+  Require(first && stages.name == clone && stages.Cached() == 1,
+          "Wrong initial stage alias");
+  auto check = [&](double t, const std::string& expected) {
+    Require(stages.Sample(t, true) == first && stages.Cached() == 1 &&
+                stages.name == expected,
+            "Shared archive replaced the active stage name");
+  };
+  check(1, original);
+  check(2, original);  // 空场次继承最近的实际舞台。
+  check(3, clone);
+  check(1, original);
+  check(0, clone);
+}
+
 static void MissingStage(const Rom& rom) {
   auto song = rom.Find(736);
   Require(song && song->Choose(), "PV736 missing");
@@ -1967,6 +2114,7 @@ static int RunSceneTests(int argc, char** argv) {
   StageSeekFixture();
   MeshFixture();
   PatternFixture();
+  RelocatedMovieFixture();
   StageMonitorFixture();
   DetailBudgetFixture();
   PackedDetailFixture();
@@ -1975,6 +2123,10 @@ static int RunSceneTests(int argc, char** argv) {
   if (argc == 1)
     return 0;
   auto rom = Rom::Open(argv[1]);
+  if (argc == 3 && std::string_view(argv[2]) == "--pv800") {
+    Pv800Screens(rom);
+    return 0;
+  }
   WetnessTracks(rom);
   WetnessBatches(rom);
   OsageStepTracks(rom);
@@ -1988,6 +2140,7 @@ static int RunSceneTests(int argc, char** argv) {
   StageUvTracks(rom);
   LayerReentry(rom);
   StageDispatchTracks(rom);
+  StageAliases(rom);
   MissingStage(rom);
   StageStreaming(rom);
   DamagedStage(rom);

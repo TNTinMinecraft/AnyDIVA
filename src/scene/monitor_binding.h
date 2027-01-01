@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <set>
+#include <string_view>
 
 #include "scene/scene.h"
 
@@ -20,6 +21,10 @@ inline bool ValidMonitorImage(const SceneImage& image) {
 /// 只绑定材质引用的唯一已声明目标。遇到歧义时保留原贴图和所有已解析的脚本槽。
 void BindSharedMonitor(StageScene& scene,
                        const std::set<std::uint32_t>& targets);
+
+/// 模组只迁移了物件集与贴图表时，用原始视频 ID 和本场 FB04 名称共同核对。
+void BindRelocatedMovie(StageScene& scene, std::string_view stage,
+                        int declared_id);
 
 }  // namespace anydiva::scene_detail
 

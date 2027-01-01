@@ -143,6 +143,21 @@ void Show::PlaybackUi(double t, Renderer& renderer) {
     }
     ImGui::End();
   }
+  // 触屏默认隐藏播放栏。暂停后提供无需键盘的调试入口，关闭窗口后仍可再次打开。
+  if (opts.touch_scale > 0 && audio->Paused() && !opts.check &&
+      (!show_panels || (!controls && !debug))) {
+    const float pad = ImGui::GetFontSize() * .6f;
+    ImGui::SetNextWindowPos({display.x - pad, display.y - pad},
+                            ImGuiCond_Always, {1, 1});
+    ImGui::Begin("###TouchDebug", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoFocusOnAppearing);
+    if (ImGui::Button("调试"))
+      debug = show_panels = true;
+    ImGui::End();
+  }
   if (!ImGui::GetIO().WantCaptureMouse && ImGui::IsMouseClicked(0))
     Pause(!audio->Paused());
 }
@@ -192,13 +207,14 @@ void Show::DrawOverlay(Renderer& r, double t) {
     list->AddText({x, y}, IM_COL32(146, 237, 220, 255), notice.c_str());
   }
   playback.Collect(t, r);
-  // 调试页复用 MV 的画布覆盖层，不再打开独立的工具窗口。
   if (show_panels && debug)
     Diagnostics(t, r);
   // 只显示按 F12 明确唤起的工具，保持 F7 隐藏的播放栏和调试页不可见。
   playback.Screen(t, actors.get(), r, show_panels);
   if (show_panels && pipeline)
     r.PipelineUi(pipeline);
+  if (!game)
+    playback.Dashboard();
 }
 
 }  // namespace anydiva::player

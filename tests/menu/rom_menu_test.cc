@@ -258,6 +258,25 @@ void ChangeVideo(const Rom& rom, Scores& scores, const fs::path& temporary) {
               restored->song.field_auth == original->field_auth &&
               original->fields == stages && alternate->song.fields != stages,
           "Alternative request or ROM catalog was mutated while restoring");
+    // 6F80A9 在普通演奏第三行优先显示更换 PV。练习第三行仍是歌者。
+    library.ResumeMenu();
+    key(SDLK_g);
+    key(SDLK_UP);
+    key(SDLK_RIGHT);
+    key(SDLK_DOWN);
+    key(SDLK_RETURN);
+    play = library.Take();
+    Check(play && play->mode == Mode::kRhythm &&
+              play->song.fields == alternate->song.fields,
+          "Rhythm third row did not select the alternate scene");
+    library.ResumeMenu();
+    key(SDLK_RETURN);
+    key(SDLK_t);
+    key(SDLK_RETURN);
+    auto practice = library.Take();
+    Check(practice && practice->mode == Mode::kPractice &&
+              practice->song.fields == stages,
+          "Rhythm alternate scene leaked into practice");
   }
 
   // 列表的 length 不代表有效内容。替代整组时不要保留原来的第二个槽。
@@ -280,6 +299,90 @@ void ChangeVideo(const Rom& rom, Scores& scores, const fs::path& temporary) {
   Check(variant.field_auth.at(2) == SlotNames{{0, "C"}} &&
             variant.fields.at(2) == "BASE" && !variant.fields.contains(3),
         "Alternative animation slots merged with the original set");
+}
+
+// 6F81FF 和 6F8AF4。起点只属于当前歌曲的练习，取消设置不会丢失同曲起点。
+void PracticeStart(const Rom& rom, Scores& scores, const fs::path& temporary) {
+  auto o = MakeOptions(temporary);
+  o.prefs->play_mode = 2;
+  Library library(rom, o, scores);
+  auto key = [&](SDL_Keycode code) { library.Key(code, false); };
+  auto launch = [&](int expected) {
+    key(SDLK_RETURN);
+    auto request = library.Take();
+    Check(request && request->mode == Mode::kPractice &&
+              request->level == 3 && request->start == expected,
+          "Incorrect practice start time or difficulty");
+    library.ResumeMenu();
+  };
+  key(SDLK_RETURN);
+  key(SDLK_DOWN);
+  key(SDLK_LEFT);
+  key(SDLK_PAGEDOWN);
+  key(SDLK_UP);
+  launch(int(OggDuration(rom.Find(o.pv)->audio_path)) - 30);
+  key(SDLK_RETURN);
+  key(SDLK_DOWN);
+  key(SDLK_RIGHT);
+  key(SDLK_PAGEUP);
+  key(SDLK_PAGEDOWN);
+  key(SDLK_RIGHT);
+  key(SDLK_ESCAPE);
+  key(SDLK_RETURN);
+  launch(11);
+  key(SDLK_v);
+  key(SDLK_RETURN);
+  auto movie = library.Take();
+  Check(movie && movie->mode == Mode::kMovie && movie->start == 0,
+        "Practice start leaked into movie");
+  library.ResumeMenu();
+  key(SDLK_DOWN);
+  key(SDLK_UP);
+  key(SDLK_RETURN);
+  key(SDLK_t);
+  launch(0);
+}
+
+// 6F8B74 登记的最后一行只有在没有替代 PV 时才切换 401–405 的两张谱面。
+void RegisterVersion(const Rom& rom, Scores& scores, const fs::path& temporary) {
+  for (int id : {401, 29}) {
+    auto o = MakeOptions(temporary, id);
+    const int level = id == 401 ? 1 : 3;
+    o.prefs->level = level;
+    Library library(rom, o, scores);
+    auto key = [&](SDL_Keycode code) { library.Key(code, false); };
+    key(SDLK_ESCAPE);
+    key(SDLK_DOWN);
+    key(SDLK_DOWN);
+    key(SDLK_RETURN);
+    key(SDLK_INSERT);
+    key(SDLK_RETURN);
+    key(SDLK_UP);
+    key(SDLK_RIGHT);
+    key(SDLK_DOWN);
+    // PV401 在设置页往返保留 HARD，PV029 在选人页往返保留替代场景。
+    key(id == 401 ? SDLK_o : SDLK_r);
+    Check(library.MenuPage() == (id == 401 ? "options" : "custom"),
+          "Registration did not open the requested subpage");
+    key(SDLK_ESCAPE);
+    Check(library.MenuPage() == "start", "Registration did not resume");
+    key(SDLK_RETURN);
+    library.StorePreferences();
+    Check(library.MenuPage() == "playlist" && o.prefs->level == level &&
+              o.prefs->playlist == std::vector<int>{id},
+          "Registration changed the selector or playlist");
+    key(SDLK_RETURN);
+    auto request = library.Take();
+    Check(request && request->playlist && request->song.id == id,
+          "Registered song did not launch");
+    if (id == 401)
+      Check(request->level == 2 && request->song.Choose() &&
+                request->song.Choose()->label == "HARD",
+            "Returning from options lost the registered difficulty");
+    else
+      Check(request->song.fields.at(1) == "STGNS084_SNOW",
+            "Returning from custom lost the registered alternate scene");
+  }
 }
 
 // 原始 4.5 s 三个 PV 选项都禁用，230 s 打歌则跳过最后一行。
@@ -1599,6 +1702,8 @@ int main(int argc, char** argv) try {
   PerformerSelector(rom, scores, path);
   StartSettings(rom, scores, path);
   ChangeVideo(rom, scores, path);
+  PracticeStart(rom, scores, path);
+  RegisterVersion(rom, scores, path);
   SongArtTiming(rom, scores, path);
   KanaSelector(rom, scores, path);
   ChartSelector(rom, scores, path);

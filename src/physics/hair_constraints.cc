@@ -6,25 +6,37 @@ namespace anydiva::rig::solver {
 void Chain::Prepare(const Mat& root_frame, const Parameters& params) {
   local = root_frame;
   head = object.find("_atam_") != std::string::npos;
-  settings = {};
   settings.Read(params, external, int(nodes.size()));
   frame = Mul(local, Rotation(settings.angles));
+  // 内嵌参数先按根广播。声明点数不符时跳过整张逐点表，兼容省略计数的手写配置。
+  const auto count = float(nodes.size());
+  const bool rows = params.Number(external + ".node.length", count) == count;
+  constexpr float limit = 179.f * (kPi / 180.f);
+  const float hy = settings.hinge_y, hz = settings.hinge_z;
   int start = -1;
   for (int i = 0; i < int(nodes.size()); ++i) {
     auto& n = nodes[i];
+    if (start < 0 && Usable(n.rest))
+      start = i;
+    if (!rows) {
+      n.radius = settings.radius;
+      n.mass = n.weight = 1.f;
+      n.limits = {-hy, hy, -hz, hz};
+      continue;
+    }
     auto prefix = external + ".node." + std::to_string(i) + ".";
-    n.radius = params.Number(prefix + "coli_r", .02f, 0, .3f);
+    n.radius = params.Number(prefix + "coli_r", settings.radius, 0, .3f);
     float cancel = params.Number(prefix + "inertial_cancel", 0, 0, 1);
     n.weight = params.Number(prefix + "weight", 1, .1f, 100);
     n.mass = n.weight - (n.weight - 1) * cancel;
-    float ymin = params.Angle(prefix + "hinge_ymin", -180),
-          ymax = params.Angle(prefix + "hinge_ymax", 180);
-    float zmin = params.Angle(prefix + "hinge_zmin", -180),
-          zmax = params.Angle(prefix + "hinge_zmax", 180);
-    n.limits = {std::min(ymin, ymax), std::max(ymin, ymax),
-                std::min(zmin, zmax), std::max(zmin, zmax)};
-    if (start < 0 && Usable(n.rest))
-      start = i;
+    // 5A15A3 允许四项独立覆盖。47C690 先夹上界再夹下界，逆序区间恒取下界。
+    const float ymin =
+        std::max(-limit, params.Angle(prefix + "hinge_ymin", -hy));
+    const float ymax = std::min(limit, params.Angle(prefix + "hinge_ymax", hy));
+    const float zmin =
+        std::max(-limit, params.Angle(prefix + "hinge_zmin", -hz));
+    const float zmax = std::min(limit, params.Angle(prefix + "hinge_zmax", hz));
+    n.limits = {ymin, std::max(ymin, ymax), zmin, std::max(zmin, zmax)};
   }
   // 蒙皮表可能省略没有顶点权重的中间骨。以首个有效绑定为基准向两端补齐。
   if (start < 0) {

@@ -120,8 +120,7 @@ void Pipeline::Impl::Start(const float* view, const float* proj,
   }
   if (reflections) {
     // 档位控制镜面目标尺寸，模糊与采样使用同一像素网格。
-    constexpr int widths[] = {64, 128, 256, 512, 1024};
-    const int width = widths[std::clamp(opt.quality.reflection, 0, 4)];
+    const int width = opt.quality.ReflectionWidth();
     Prepare(kMirror, "Planar reflection", width, width / 2, true);
     bgfx::setViewMode(kMirror, bgfx::ViewMode::Sequential);
     bgfx::setViewTransform(kMirror, view, proj);

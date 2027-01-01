@@ -171,6 +171,14 @@ struct Pipeline::Impl::Instance {
              {s.second_uv[3], s.second_uv[4], s.second_uv[5], 0}} {}
 };
 
+struct Pipeline::Impl::DrawQueue::Pending {
+  size_t material_index;
+  Instance instance;
+};
+
+Pipeline::Impl::DrawQueue::DrawQueue() = default;
+Pipeline::Impl::DrawQueue::~DrawQueue() = default;
+
 const bgfx::TransientVertexBuffer* Pipeline::Impl::MorphBuffer(
     const SceneSurface& surface, const Geometry& gpu) {
   if (!surface.morph_vertices)
@@ -524,14 +532,17 @@ void Pipeline::Impl::DrawScene(const float* view, const float* projection,
                                const Geometry* actor_gpu, bool update) {
   // 透明主通道只读深度。固定按“舞台、角色”分组会使远处的透明片浮到近景前面。
   // 保留每个材质一次的上传和预通道提交。队列只保存下标，扩容时不会留下悬空引用。
-  struct Pending {
-    size_t material_index;
-    Instance instance;
-  };
-
-  std::vector<BatchMaterial> materials;
-  std::vector<Pending> pending;
-  std::vector<BlendOrder> order;
+  // 同一帧的离屏取景也会再次进入这里。即使提交抛出异常，也不能把场景引用
+  // 或 Morph 临时缓冲带到下次绘制。clear 保留容量，稳定帧不再反复扩容。
+  struct ClearQueue {
+    DrawQueue& queue;
+    ~ClearQueue() {
+      queue.order.clear();
+      queue.pending.clear();
+      queue.materials.clear();
+    }
+  } clear{draw_queue};
+  auto& [materials, pending, order] = draw_queue;
   static const SceneSurface kFallback;
   const auto billboard_rotation = BillboardRotation(view);
   const rig::Vec camera_position{eye_position[0], eye_position[1],
@@ -557,12 +568,13 @@ void Pipeline::Impl::DrawScene(const float* view, const float* projection,
       const auto& bounds = mesh.bounds;
       const bool queue =
           (bindings.blend || batch.alpha_order.queue) && !batch.reflection_only;
+      const bool measure =
+          queue && BlendOrder::SortSource(actor, batch) ==
+                       BlendOrder::Source::kVertices;
       auto local_box = bounds;
-      if (queue) {
-        if (!bounds.valid)
-          local_box = mesh.blend_vertices.Measure(batch.vertices, bounds);
-        materials.push_back(bindings);
-      }
+      if (measure && !bounds.valid)
+        local_box = mesh.blend_vertices.Measure(batch.vertices, bounds);
+      const size_t material_index = materials.size();
       for (size_t j = 0; j < batch.transforms.size(); ++j) {
         const auto& surface =
             j < batch.surfaces.size() ? batch.surfaces[j] : kFallback;
@@ -585,12 +597,16 @@ void Pipeline::Impl::DrawScene(const float* view, const float* projection,
           SubmitColor(bindings, inst);
           continue;
         }
-        const auto box = inst.morph ? mesh.blend_vertices.Measure(
-                                          *surface.morph_vertices, local_box)
-                                    : local_box;
+        // 只在首个可见实例入队时复制一次材质，全被剔除的批次不占队列。
+        if (materials.size() == material_index)
+          materials.push_back(bindings);
+        const auto box = measure && inst.morph
+                             ? mesh.blend_vertices.Measure(
+                                   *surface.morph_vertices, local_box)
+                             : local_box;
         order.push_back(BlendOrder::ForInstance(view, model, box, actor, batch,
                                                 pending.size()));
-        pending.push_back({materials.size() - 1, inst});
+        pending.push_back({material_index, inst});
       }
     }
   };

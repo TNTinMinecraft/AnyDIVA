@@ -60,13 +60,8 @@ void Pipeline::Impl::LightSpace(const StageScene& actors,
     shadow_clip_delta[i] =
         v.x * shadow_vp[i] + v.y * shadow_vp[4 + i] + v.z * shadow_vp[8 + i];
   const bool compact = toon && !opt.Skin(toon);
-  // 高档保留原有 MM 紧凑分支。最高档仍受设备尺寸上限约束。
-  constexpr int sizes[] = {256, 512, 1024, 2048, 4096};
-  int requested_size = sizes[std::clamp(opt.quality.shadow, 0, 4)];
-  if (compact && opt.quality.shadow == 3)
-    requested_size = 1024;
-  shadow_size =
-      std::min(requested_size, int(bgfx::getCaps()->limits.maxTextureSize));
+  shadow_size = std::min(opt.quality.ShadowSize(compact),
+                         int(bgfx::getCaps()->limits.maxTextureSize));
   // 全图清白，绘制时在四边各留一个像素。取样矩阵保持完整纹理的坐标系。
   Prepare(kShadow, "Shadow depth and coverage", shadow_size, shadow_size, true,
           shadow_format);

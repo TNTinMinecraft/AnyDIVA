@@ -161,9 +161,9 @@ void Focus(const Rom& rom) {
                   {2., true, 2, 4},
                   {3., true, 99999, 0}};
   RenderParamTrack track(rom, *rom.Find(710), timeline);
-  DofClock clock;
+  PostProcessClock clock;
   auto sample = [&](double seconds, float step = 1.f) {
-    track.AdvanceFocus(clock, seconds, step);
+    track.AdvancePost(clock, seconds, step);
     return track.Sample("", seconds, false, false, false, &clock);
   };
   Require(Near(sample(0.).dof_distance, 56.2) && sample(1.).dof_ratio == 0.f &&
@@ -193,9 +193,9 @@ void Focus(const Rom& rom) {
 void LensOrder(const Rom& rom) {
   auto timeline = Extreme(rom, 728);
   RenderParamTrack track(rom, *rom.Find(728), timeline);
-  DofClock clock;
+  PostProcessClock clock;
   auto take = [&](double t) {
-    track.AdvanceFocus(clock, t);
+    track.AdvancePost(clock, t);
     return track.Sample("", t, true, false, false, &clock);
   };
   take(60.28);
@@ -245,7 +245,7 @@ void CompareLens(const Rom& rom, int id, const std::string& difficulty,
   auto selected = song->ForChart(*chart);
   auto timeline = ChartTimeline::Load(chart->path, 1, selected.edit);
   RenderParamTrack track(rom, selected, timeline);
-  DofClock clock;
+  PostProcessClock clock;
   std::ifstream input(filename);
   std::string line;
   Require(bool(std::getline(input, line)), "missing capture header");
@@ -262,7 +262,7 @@ void CompareLens(const Rom& rom, int id, const std::string& difficulty,
         "invalid capture order or missing field");
     last = seconds;
     const double t = seconds - timeline.music_start;
-    track.AdvanceFocus(clock, t);
+    track.AdvancePost(clock, t);
     const auto p = track.Sample("", t, true, false, false, &clock);
     const bool active = gate && ratio > 0;
     Require(active == (p.dof_ratio > 0), "95 DOF pass mismatch");

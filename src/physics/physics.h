@@ -41,10 +41,11 @@ struct ClothBinding {
 struct PhysicsFrame {
   PhysicsPose skin;        ///< 物理介入前的模型空间蒙皮矩阵，已乘逆绑定矩阵。
   Mat model = Identity();  ///< 角色模型空间到世界空间的变换，不含相机。
-  Vec wind{};              ///< 世界空间风速，米/秒。
+  Vec wind{};              ///< 舞台原始风速，世界空间米/秒。
   PhysicsPose joints;      ///< 可选的模型空间绝对关节矩阵，未乘逆绑定矩阵。
   std::vector<MotionLayer>
       layers;  ///< 当前动作叠层，首层选择物理参数，所有层参与 OPD 混合。
+  float wind_scale = 1.f;  ///< 本次采样的角色 WIND 倍率，允许负值。
 };
 
 /// 每名演员独立持有一套解算状态、碰撞体和回跳检查点，同装扮的演员也不能共用。
@@ -104,10 +105,17 @@ class Physics {
   /// 跳转时从目标步之前的检查点重演。未提供 history 时，缺失步沿用输入姿态，
   /// 只有提供一致的历史动画，跳转才可复现固定步轨迹。实时步间隔不能从秒数重建。
   /// merged_ratio 为正时一次调用代表一次实际更新，不能再补做中间整步。
+  /// wind 为全局风，wind_scale 仅用于 OSG。CLS 在预热和普通步均取原始风。
   void Sample(double seconds, PhysicsPose& skin, const Mat& model, Vec wind,
               const History& history = {}, const PhysicsPose* joints = nullptr,
               std::span<const MotionLayer> layers = {},
-              float merged_ratio = 0.f);
+              float merged_ratio = 0.f, float wind_scale = 1.f);
+
+  void Sample(double seconds, PhysicsFrame& frame, const History& history = {},
+              float merged_ratio = 0.f) {
+    Sample(seconds, frame.skin, frame.model, frame.wind, history, &frame.joints,
+           frame.layers, merged_ratio, frame.wind_scale);
+  }
 };
 }  // namespace anydiva::rig
 

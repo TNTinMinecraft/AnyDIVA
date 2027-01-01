@@ -130,7 +130,7 @@ struct MovieSlots {
 struct OsageStepCue {
   double time;
   int slot;
-  float scale;
+  float scale;  ///< 负值撤销覆盖，零保留零倍率。混合采样仍可强制整步。
 };
 
 /// OSAGE_MV_CCL 以歌曲秒数为时间轴，后两项分别控制头发组和外衣组的位移跟随。

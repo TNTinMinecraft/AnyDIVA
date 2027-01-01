@@ -127,7 +127,7 @@ bool Show::DrawScene(Renderer& r, double t, bool capture, PhotoActors* photo) {
     auto name = stages ? stages->name : std::string{};
     auto lighting = params->Sample(name, t, toon, options.Skin(toon),
                                    options.alternate_lighting,
-                                   photo ? nullptr : &dof_clock);
+                                   photo ? nullptr : &post_clock);
     const auto view =
         ResolveCamera(timeline, cameras, t, fixed, camera,
                       need_actors ? &cast->scene.camera_targets : nullptr);
@@ -383,7 +383,7 @@ bool Show::ComposeScene(Renderer& r, double t, bool opening) {
   else {
     capture_clock.Reset();
     alpha_clock.Reset();
-    dof_clock.Reset();
+    post_clock.Reset();
   }
   // 暂停时保留曝光历史。切换阵容或显式跳转时仅在第一帧重新测光。
   if (std::exchange(reset_meter, false))
@@ -405,7 +405,7 @@ bool Show::ComposeScene(Renderer& r, double t, bool opening) {
   alpha_clock.Advance(timeline, t);
   // 纯视频和二维曲目没有三维场景参数，仍应按音频时钟更新字幕和视频。
   if (params)
-    params->AdvanceFocus(dof_clock, t);
+    params->AdvancePost(post_clock, t);
   // 定位后的首帧没有上次派发记录。只补演当前镜头，其后延续同一积分游标。
   if (!camera_clock.Started())
     camera_clock.Position(timeline, t);
@@ -442,6 +442,7 @@ void Show::Draw(Renderer& r, const Scores& scores, double t, bool scene_only) {
     DrawMovieResult(r);
     return;
   }
+  r.Graphics().SetInspectorVisible(!scene_only && show_panels && pipeline);
   ComposeScene(r, t, false);
   if (scene_only)
     return;

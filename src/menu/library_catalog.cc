@@ -151,6 +151,7 @@ void Library::Select(int pos) {
       MenuOperation("se_ft_music_selector_select_01");
     song_ = next_song;
     duration_ = 0;
+    practice_start_ = 0;
     if (song_) {
       try {
         duration_ = OggDuration(song_->audio_path);
@@ -190,8 +191,10 @@ void Library::ToggleQueue() {
   auto it = std::find(queue_.begin(), queue_.end(), song_->id);
   if (it == queue_.end())
     queue_.push_back(song_->id);
-  else
+  else {
+    registrations_.erase(song_->id);
     queue_.erase(it);
+  }
   MenuOperation("se_ft_music_selector_set_change_01");
   if (category_ == catalog::kPlaylist) {
     if (queue_.empty())
@@ -398,12 +401,12 @@ void Library::ApplyRhythm(int pv, int song_offset, bool assist) {
     offsets_by_pv_.erase(pv);
 }
 
-void Library::ApplyPlayback(bool style_toon, int selected_branch,
+void Library::ApplyPlayback(bool style_toon, std::optional<int> selected_branch,
                             int input_offset) {
   toon_ = style_toon;
   // 自动判定只影响本场演出，不能以结算时的分支覆盖用户为 MV 选择的固定路径。
-  if (!auto_branch_)
-    branch_ = std::clamp(selected_branch, 1, 2);
+  if (!auto_branch_ && selected_branch)
+    branch_ = std::clamp(*selected_branch, 1, 2);
   auto& target = ArcadeController() ? rhythm_display_.arcade_offset : offset;
   target = ClampTimingMs(input_offset);
 }

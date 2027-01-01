@@ -52,19 +52,26 @@ inline bool ClearsStage(std::span<const Collider> shapes, Vec original,
 }
 
 /// CLS 在原始角度投影之后，布点可能再次进入身体。这里仅计算显示位置，
-/// 不覆盖 60 Hz 积分、检查点或 OPD。shapes 借用本帧的身体碰撞体。
+/// 不覆盖 60 Hz 积分、检查点或 OPD。直接借用本帧的三组碰撞体。
 struct ClothContact {
   std::span<const Collider> shapes;
   float radius;
+  std::span<const Collider> solids{}, attached{};
+
+  bool Empty() const {
+    return solids.empty() && attached.empty() && shapes.empty();
+  }
 
   /// 返回最深接触的修正向量，保留 CLS 对胶囊轴心和非单位平面法向的特殊处理。
   Vec Depth(Vec p) const {
     Vec best{};
-    for (const auto& body : shapes) {
-      Vec next = p;
-      if (body.PushCloth(next, radius) && Length2(next - p) > Length2(best))
-        best = next - p;
-    }
+    // 同深度时沿用固定舞台、挂接舞台、角色的首次命中顺序。
+    for (auto group : {solids, attached, shapes})
+      for (const auto& body : group) {
+        Vec next = p;
+        if (body.PushCloth(next, radius) && Length2(next - p) > Length2(best))
+          best = next - p;
+      }
     return best;
   }
 

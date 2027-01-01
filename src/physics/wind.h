@@ -187,7 +187,8 @@ class WindTrack {
     }
   }
 
-  Vec Sample(const ChartTimeline& tl, int slot, double seconds) const {
+  // 角色 WIND 只在特定物理入口应用。即使倍率为零也要保留全局向量。
+  Vec Sample(const ChartTimeline& tl, double seconds) const {
     auto it = std::upper_bound(
         tl.fields.begin(), tl.fields.end(), seconds,
         [](double t, const FieldCue& c) { return t < c.time; });
@@ -197,11 +198,14 @@ class WindTrack {
       field = fields_.find((--it)->index);
     if (field == fields_.end())
       field = fields_.find(1);
-    return field == fields_.end()
-               ? Vec{}
-               : tracks_.at(field->second)
-                         .AtStep(clock_.UpdatesBefore(seconds)) *
-                     tl.WindScale(slot, seconds);
+    if (field == fields_.end())
+      return {};
+    return tracks_.at(field->second).AtStep(clock_.UpdatesBefore(seconds));
+  }
+
+  // 单独采样某个角色时，保留原接口的角色风速。
+  Vec Sample(const ChartTimeline& tl, int slot, double seconds) const {
+    return Sample(tl, seconds) * tl.WindScale(slot, seconds);
   }
 };
 }  // namespace anydiva::rig

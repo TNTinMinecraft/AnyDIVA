@@ -236,8 +236,6 @@ void Library::Menu(const char* renderer) {
   if (ImGui::BeginMenu("设置")) {
     if (ImGui::MenuItem("设置与键位", "O / Start"))
       show_settings_ = true;
-    if (!opts_.touch_scale && ImGui::MenuItem("窗口适应屏幕"))
-      fit_window_ = true;
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("帮助")) {
@@ -601,32 +599,26 @@ void Library::Details() {
 }
 
 void Library::DrawImGui(Renderer* renderer) {
-  auto size = ImGui::GetIO().DisplaySize;
+  const auto* viewport = ImGui::GetMainViewport();
   auto& style = ImGui::GetStyle();
   const bool touch = opts_.touch_scale > 0;
   const float scale = std::max(1.f, opts_.touch_scale);
   // 横屏软键盘展开时优先保留搜索框和筛选结果。
-  const bool compact = touch && size.y < 210 * scale;
-  const float margin = touch ? 0.f : 8.f;
-  ImVec2 full{std::max(1.f, size.x - 2 * margin),
-              std::max(1.f, size.y - 2 * margin)};
-  if (fit_window_ || display_.x != size.x || display_.y != size.y) {
-    ImGui::SetNextWindowPos({margin, margin});
-    ImGui::SetNextWindowSize(full);
-    display_ = size;
-    fit_window_ = false;
-  }
-  if (focus_ || confirm_exit_)
-    ImGui::SetNextWindowCollapsed(false);
-  ImGui::SetNextWindowSizeConstraints(
-      {std::min(790.f, full.x), std::min(470.f, full.y)}, full);
-  bool open = true;
-  ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar;
-  if (touch)
-    flags |= ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
-  flags |= compact ? ImGuiWindowFlags_NoTitleBar : ImGuiWindowFlags_MenuBar;
-  if (ImGui::Begin("AnyDIVA - 曲库", touch ? nullptr : &open, flags)) {
+  const bool compact = touch && viewport->Size.y < 210 * scale;
+  // 始终铺满 ImGui 逻辑视口，窗口化、Retina 和横屏软键盘共用同一套坐标。
+  ImGui::SetNextWindowPos(viewport->Pos);
+  ImGui::SetNextWindowSize(viewport->Size);
+  ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration |
+                           ImGuiWindowFlags_NoMove |
+                           ImGuiWindowFlags_NoSavedSettings |
+                           ImGuiWindowFlags_NoBringToFrontOnFocus;
+  if (!compact)
+    flags |= ImGuiWindowFlags_MenuBar;
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+  const bool visible = ImGui::Begin("AnyDIVA - 曲库", nullptr, flags);
+  ImGui::PopStyleVar(2);
+  if (visible) {
     if (!compact)
       Menu(renderer ? renderer->Backend() : "");
     Toolbar();
@@ -683,8 +675,6 @@ void Library::DrawImGui(Renderer* renderer) {
     Dialogs(renderer);
   }
   ImGui::End();
-  if (!open)
-    Close();
   if (show_metrics_)
     ImGui::ShowMetricsWindow(&show_metrics_);
 }

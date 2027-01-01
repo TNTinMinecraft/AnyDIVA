@@ -69,7 +69,8 @@ void Controls() {
       4000,       0,      99,   1,    0,    1,      106,    700,  800, 1,
       200000,     53,     0,    0,    0,    0,      1000,   1000, 99,  0,
       -1,         -1,     106,  -1,   -1,   1,      300000, 106,  0,   1000,
-      1,          400000, 106,  2000, 1000, 0};
+      1,          400000, 106,  2000, 1500, 1, 500000, 106, -1, 500, 54, 4500,
+      1,          600000, 106,  500,  -1,   0};
   auto bytes =
       std::span(reinterpret_cast<const std::uint8_t*>(words), sizeof words);
   auto tl = ChartTimeline::Project(DscScript::Decode(bytes));
@@ -96,6 +97,12 @@ void Controls() {
           "DSC PSE exposure and gamma");
   Require(Near(track.Sample("", 3).exposure, .2f) &&
               Near(track.Sample("", 4).exposure, 2.f) &&
+              Near(track.Sample("", 4).gamma, 1.f) &&
+              Near(track.Sample("", 5).exposure, .2f) &&
+              Near(track.Sample("", 5).gamma, .5f) &&
+              Near(track.Sample("", 5).saturation, 4.5f) &&
+              Near(track.Sample("", 6).exposure, 1.f) &&
+              Near(track.Sample("", 6).gamma, .1f) &&
               track.Sample("", 2).pse_exposure_scale == 1.f &&
               track.Sample("", 2).gamma == 1.f,
           "DSC PSE clamp, reset or rewind");
@@ -106,6 +113,131 @@ void Controls() {
           "rewind or defaults");
   Require(track.Sample("", std::numeric_limits<double>::quiet_NaN()).gamma == 1,
           "invalid sample time");
+}
+
+// 93/94 的起点是已完成预设，95 的起点是最后写入的四个数值。合成带重复 ID
+// 的小表，以不同步长交叉检查三条控制器、直接定位和同拍二次取景。
+void PresetTransitions() {
+  namespace fs = std::filesystem;
+  const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
+  Rom rom;
+  rom.root = fs::temp_directory_path() / ("anydiva-post-" + std::to_string(id));
+  Song song;
+  song.id = 11;
+  const auto dir = rom.root / "pv_param/pv011";
+  Require(fs::create_directories(dir), "Temporary preset directory");
+  std::ofstream(dir / "bloom.txt") << "0,1,2,3,0,0,0,2\n"
+                                     "1,3,4,5,.1,.2,.3,3\n"
+                                     "1,7,7,7,0,0,0,7\n"
+                                     "2,5,6,7,0,0,0,4\n"
+                                     "100,2,2,2,0,0,0,4\n"
+                                     "68,1,1,1,0,0,0,3\n";
+  std::ofstream(dir / "cc.txt") << "0,1,.5,1,.5,1,1,1,1\n"
+                                  "1,1,1.5,1,1.5,2,0,1,1\n"
+                                  "1,1,7,1,7,1,1,1,1\n"
+                                  "2,1,2.5,1,2.5,1,1,1,1\n";
+  std::ofstream(dir / "dof.txt") << "0,2,1,1,1\n"
+                                   "1,8,1,1,1\n"
+                                   "1,98,1,1,1\n"
+                                   "2,14,1,-1,1\n";
+  auto script = [](const auto& words) {
+    return DscScript::Decode(
+        {reinterpret_cast<const std::uint8_t*>(words), sizeof words});
+  };
+  const std::int32_t words[]{
+      0x16030121, 1, 0, 25, 93, 0, 0, 94, 1, 0, 0, 95, 1, 0, 0,
+      1, 100000, 93, 1, 60, 94, 1, 1, 60, 95, 1, 1, 60,
+      1, 125000, 94, 0, 0, 0, 54, 250, 53, 0, 0, 0, 500, 500, 500,
+      95, 0, -1, -1,
+      1, 150000, 93, 2, 30, 94, 1, 2, 30, 95, 1, 2, 30,
+      1, 225000, 54, 250,
+      1, 300000, 93, 1, -1, 94, 1, 1, -1, 95, 1, 1, -1,
+      1, 400000, 93, 2, 10, 94, 1, 2, 10, 95, 1, 2, 10,
+      1, 500000, 93, 0, 0, 93, 1, 10, 94, 1, 0, 0, 94, 1, 1, 10,
+      95, 1, 0, 0, 95, 1, 1, 10, 0};
+  const auto tl = ChartTimeline::Project(script(words));
+  RenderParamTrack track(rom, song, tl);
+
+  // EdenF2ndPack 的 PV721 四条普通分支和 PV764 两条公共指令。保留
+  // 时间与长度，改用有色差的表值，确保中间帧能区分跳过、瞬时切换和过渡。
+  const std::int32_t mod[]{
+      0x16030121, 1, 0, 25, 93, 0, 0, 65, 1,
+      1, 5958333, 93, 1, 10, 1, 12660000, 93, 1, 60,
+      1, 14593333, 93, 0, 30, 1, 18445000, 93, 1, 12, 65, 0, 0};
+  const std::int32_t pair[]{
+      0x16030121, 1, 0, 25, 93, 68, 0, 1, 14850000, 93, 100, 10,
+      1, 14896666, 93, 68, 15, 0};
+  const auto normal = ChartTimeline::Project(script(mod), 1);
+  const auto success = ChartTimeline::Project(script(mod), 2);
+  const auto common = ChartTimeline::Project(script(pair), 2);
+  RenderParamTrack a(rom, song, normal), b(rom, song, success),
+      c(rom, song, common);
+  for (const auto& file : {"bloom.txt", "cc.txt", "dof.txt"})
+    fs::remove(dir / file);
+  fs::remove(dir);
+  fs::remove(dir.parent_path());
+  fs::remove(rom.root);
+  Require(Near(a.Sample("", 59.58333 + 5. / 60.).bloom_intensity[0], 2) &&
+              a.Sample("", 126.6).bloom_preset.value().transition == 60 &&
+              Near(a.Sample("", 145.93333 + .25).bloom_intensity[0], 2) &&
+              Near(a.Sample("", 184.55).bloom_intensity[0], 2) &&
+              b.Sample("", 184.55).bloom_preset.value().transition == 0 &&
+              Near(c.Sample("", 148.5 + 5. / 60.).bloom_intensity[0], 1.5f) &&
+              Near(c.Sample("", 148.96666 + .125).bloom_intensity[0], 1.5f),
+          "93 PV721 branch or PV764 consecutive preset timing");
+  const auto quarter = track.Sample("", 1.25);
+  Require(Near(quarter.bloom_intensity[2], 3.5f) &&
+              Near(quarter.saturation, .75f) && Near(quarter.exposure, 1.5f) &&
+              Near(quarter.tone_scale[0], std::pow(.95f, -1.125f)) &&
+              Near(quarter.tone_scale[1], 1 / (1 - std::pow(.075f, .875f))) &&
+              Near(quarter.dof_distance, 3.5f) && quarter.dof_ratio == 0,
+          "93/94 lookup, nonlinear tone blend or 95 disabled progression");
+  const auto interrupt = track.Sample("", 1.5);
+  Require(Near(interrupt.bloom_intensity[0], 1) &&
+              Near(interrupt.saturation, .5f) &&
+              Near(interrupt.dof_distance, 5) &&
+              Near(track.Sample("", 2.25).saturation, .25f),
+          "93/94 interrupted preset cache or independent 54 write");
+  PostProcessClock clock;
+  auto take = [&](double t, float step = 1.f) {
+    track.AdvancePost(clock, t, step);
+    return track.Sample("", t, false, false, false, &clock);
+  };
+  take(0.);
+  take(1.002, 30);
+  const auto half = take(1.35, 25);
+  Require(Near(half.bloom_intensity[0], 2) && Near(half.saturation, 1) &&
+              Near(half.dof_distance, 5) && !half.dof_ratio &&
+              take(1.35).bloom_intensity == half.bloom_intensity,
+          "post process step, disabled DOF or duplicate dispatch");
+  const auto start = take(1.5, 20);
+  const auto last = take(1.56, 20);
+  Require(Near(start.bloom_intensity[0], 1) && Near(start.saturation, .5f) &&
+              Near(start.dof_distance, 5) && start.dof_ratio > 0 &&
+              Near(last.bloom_intensity[0], 1 + 8.f / 3) &&
+              Near(take(1.9).saturation, .5f + 4.f / 3),
+          "post process interruption or extra terminal write");
+  const auto negative = take(3.);
+  const auto next = take(4., 10);
+  Require(Near(negative.bloom_intensity[0], 5) &&
+              Near(negative.saturation, 2.5f) &&
+              Near(next.bloom_intensity[0], 3) && Near(next.saturation, 1.5f) &&
+              Near(next.dof_distance, last.dof_distance),
+          "negative duration must cache a target only for 93 and 94");
+  Require(Near(take(4.2).bloom_intensity[0], 5), "93 inclusive endpoint");
+  for (const auto& p : {take(5.), track.Sample("", 5.)})
+    Require(Near(p.bloom_intensity[0], 5) && Near(p.saturation, 2.5f) &&
+                Near(p.dof_distance, 14) && Near(p.dof_fuzz, -1),
+            "unsubmitted same-tick targets must not seed a transition");
+  Require(take(1.25).bloom_intensity == quarter.bloom_intensity,
+          "93 rewind must restore the nominal preset cache");
+  // 换到只有 93 的轨道，旧的颜色和景深游标都已越界。仍应依实播步长取样。
+  c.AdvancePost(clock, 148.5, 5);
+  c.AdvancePost(clock, 148.51);
+  const auto bloom = c.Sample("", 148.51, false, false, false, &clock);
+  Require(Near(bloom.bloom_intensity[0], 1.5f) && !bloom.color_preset &&
+              !bloom.dof_ratio,
+          "93 independent playback, stale track cursor or incorrect step");
 }
 
 // 深度与高度使用不同的方向约定。额外验证极大坐标下 0.01 的浮点舍入。
@@ -725,6 +857,7 @@ int main(int argc, char** argv) {
   try {
     ExtendedParameters();
     Controls();
+    PresetTransitions();
     CheckEditOrbit();
     CheckFieldRendering();
     FogRanges();

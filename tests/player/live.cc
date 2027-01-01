@@ -163,7 +163,23 @@ void TestLive(const Rom& rom, const Options& opts, Renderer& renderer,
                     false,
                     true,
                     1};
+    if (practice)
+      request.start = 5.;
     Show show(std::move(request), rom, opts, 0);
+    if (practice) {
+      const auto first = show.game->next;
+      const auto& groups = show.game->chart.groups;
+      const double start = 5. - show.game->chart.music_start;
+      require(show.audio->Time() == start && show.request.start == start &&
+                  (!first || groups[first - 1].spawn < start) &&
+                  (first == groups.size() || groups[first].spawn >= start),
+              "practice opening missed the selected time");
+      show.audio->Seek(6.);
+      show.ResetRound();
+      require(show.audio->Time() == start && show.game->next == first &&
+                  show.game->history.empty() && !show.game->score,
+              "practice retry lost the selected time");
+    }
     show.Seek(custom_song && opts.start > 0 ? opts.start : 5.767);
     const auto* clock = show.audio.get();
     const double at = clock->Time();

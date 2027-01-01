@@ -80,12 +80,6 @@ bool IsValidAgeAgeTarget(std::span<const int> args) {
          static_cast<unsigned>(args[1]) <= 2;
 }
 
-// 0x2538AF → 0x509F80 → 0x4E1BC0 直接写入 p2/1000，p1 不指定渐变时长。
-// 负值恢复角色默认步长。原始谱面均为非负，当前求解器的缺省步长是 1 帧。
-float OsageStepScale(int value) {
-  return value < 0 ? 1.f : value * .001f;
-}
-
 // 将口型、眼神、表情和眨眼指令投影到面部事件，保留各自的过渡时间与权重。
 bool ProjectFace(ChartTimeline& timeline, double now, int performer, int op,
                  std::span<const int> args) {
@@ -263,14 +257,12 @@ bool ProjectPresentation(ChartTimeline& timeline, std::size_t command_index,
       break;
     case 73:
       break;  // SE_EFFECT 由音频模块在加载时按分支处理。
-    // RenderParamTrack 在加载预设表后绑定这些轨道。现有 ROM 的 93 / 94 全部为瞬时切换。
+    // 保留过渡步数，由 RenderParamTrack 绑定预设后求值。颜色校正仅在 p0=1 时提交。
     case 86:
-      break;
     case 93:
-      timeline.routed[command_index] = args[1] == 0;
       break;
     case 94:
-      timeline.routed[command_index] = args[0] == 1 && args[2] == 0;
+      timeline.routed[command_index] = args[0] == 1;
       break;
     case 95:
       timeline.dof.push_back({now, args[0] == 1, args[1], args[2]});
@@ -577,7 +569,8 @@ std::vector<AgeAgeCue> AgeAgeCues(const ChartTimeline& timeline, int slot) {
         cue.prewarm = true;
         break;
       case 70:
-        cue.step = OsageStepScale(args[2]);
+        // 发片使用独立时钟，复位时没有动作层可查询。
+        cue.step = args[2] < 0 ? 1.f : args[2] * .001f;
         break;
       default:
         continue;
@@ -788,7 +781,11 @@ ChartTimeline ChartTimeline::Project(DscScript source, int selected_branch,
             timeline.SetEditBlush(now, performer, args[0]);
         break;
       case 69:
-        timeline.winds_.push_back({now, args[0], args[2] * .001f});
+        // 509BE0 只消费 p2。零倍率和负倍率都应保留，不能影响共享风场。
+        if (static_cast<unsigned>(args[0]) < 6)
+          timeline.winds_.push_back({now, args[0], args[2] * .001f});
+        else
+          timeline.routed[command_index] = false;
         break;
       case 50:
         // 0x25227B–0x2522CC 千分值归一化后立即生效。旧版只给数值，由 AdaptLegacyArguments 补角色槽 0。
@@ -799,9 +796,9 @@ ChartTimeline ChartTimeline::Project(DscScript source, int selected_branch,
           timeline.routed[command_index] = false;
         break;
       case 70:
+        // 2538E9 → 509F80 写入第二个倍率。负值留到求解时按当前动作速率复位。
         if (static_cast<unsigned>(args[0]) < 6)
-          timeline.osage_steps.push_back(
-              {now, args[0], OsageStepScale(args[2])});
+          timeline.osage_steps.push_back({now, args[0], args[2] * .001f});
         else
           timeline.routed[command_index] = false;
         break;

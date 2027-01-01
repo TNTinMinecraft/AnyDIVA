@@ -68,7 +68,9 @@ struct AssetReload {
       chart_group{};
   bool descending{};
   std::string search;
-  std::set<int> alternate_videos;
+  std::set<int> alternate_videos, rhythm_videos;
+  std::map<int, PlaylistSelection> registrations;
+  int practice_start{};
 };
 
 /// 维护当前 ROM 的曲库、菜单与播放请求。UI 线程负责派发输入并推进每帧绘制。
@@ -117,10 +119,12 @@ class Library {
   bool applying_assets_{}, cancel_reload_{};
   int branch_{};
   bool auto_branch_{};
-  // 更换 PV 只对本次运行的鉴赏与歌单生效，不改音轨、演奏或用户存档。
-  std::set<int> alternate_videos_;
+  // 普通演奏和鉴赏分别记住本次运行选择的替代场景，不改音轨或用户存档。
+  std::set<int> alternate_videos_, rhythm_videos_;
+  PlaylistSelection Selection(Mode mode, bool playlist = false) const;
+  int PracticeLimit() const;
   bool CanChangeVideo() const;
-  void ToggleVideo();
+  void ToggleVideo(bool rhythm = false);
   int category_{}, sort_{}, filter_{}, index_{}, first_{}, level_ = 3;
   int kana_group_{};  ///< ROM 的曲名排序页签。0 表示不限读音，1 至 10 依次为 あ 至 わ 行。
   std::bitset<21>
@@ -131,9 +135,8 @@ class Library {
       confirm_clear_{}, dismiss_{}, follow_setting_{};
 
   int selected_setting_{}, setting_steps_[menu_settings::kSettingCount]{};
-  bool sort_pending_{}, descending_{}, reveal_ = true, show_metrics_{},
-                                       show_about_{}, fit_window_ = true;
-  ImVec2 display_{};
+  bool sort_pending_{}, descending_{}, reveal_ = true;
+  bool show_metrics_{}, show_about_{};
   bool tracking_table_{}, dragging_table_{};
   float table_velocity_{};
   Wardrobe outfits_;
@@ -158,10 +161,12 @@ class Library {
   // 编辑器借用 outfits，声明顺序保证退出时先清理纹理和后台线程。
   CastEditor cast_editor_;
   std::deque<int> queue_;
+  std::map<int, PlaylistSelection> registrations_;
   std::map<int, int> started_charts_;
   std::set<int> favorites_;  ///< 收藏只控制星标和筛选，不改变 MV 连播顺序。
   size_t queue_position_{};
   double duration_{};  ///< 当前曲目的秒数，尚未读取或取时长失败时为零。
+  int practice_start_{};  ///< 当前曲目的练习起点，单位为秒。
   std::optional<Request> result_;
 
   /// 清除搜索与曲目、角色筛选。页面切换可同时重置排序，由调用方定位歌曲后统一 refresh。
@@ -383,8 +388,9 @@ class Library {
   void StorePreferences();
   /// 取消加载或返回选曲时清除残留请求，恢复菜单的音频状态。
   void ResumeMenu();
-  /// 把演出时调整的风格、分支和输入校准同步回曲库。
-  void ApplyPlayback(bool style_toon, int selected_branch, int input_offset);
+  /// 歌单中每首歌的分支独立，传空值可保留选曲页的固定分支。
+  void ApplyPlayback(bool style_toon, std::optional<int> selected_branch,
+                     int input_offset);
   /// 读取指定 PV 的单曲校准毫秒。未单独调整过的曲目返回 0。
   int SongOffset(int pv) const;
   /// 同步演奏中的单曲校准与全局同押辅助，不依据当前选曲光标推断 PV。

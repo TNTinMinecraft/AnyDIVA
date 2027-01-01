@@ -122,7 +122,7 @@ struct Parameters {
   // 只接受有限浮点数，并按字段定义限制范围。
   float Number(const std::string& key, float def = 0, float lo = -1.e5f,
                float hi = 1.e5f) const;
-  // 原始参数用度，解算器的所有角度用弧度。
+  // 只转换原始文件中的度数。缺键时直接继承已转换的弧度值。
   float Angle(const std::string& key, float def = 0) const;
   // 从共同前缀的 x、y、z 字段读取局部偏移或平面法向。
   Vec Offset(const std::string& key) const;
@@ -146,10 +146,9 @@ struct Link {
 struct Settings {
   float air, force, gain, friction, wind, stiffness, cancel, radius;
   Vec angles, initial;
-  int order, collision;
+  int order, collision{};  // 保留符号。分阶段判断与主链段碰撞读取同一个字段。
   OsageRoute route{};  // 对象全表开关与当前根类型共同决定普通播放和预演的分配。
-  int raw_collision{},
-      normal_refs{};  // 保留原始符号，普通和专用表的比较条件不同。
+  int normal_refs{};
   float hinge_y, hinge_z;
   std::string target;
   std::vector<Link> links;
@@ -208,6 +207,7 @@ struct Settings {
 /// 舞台静态碰撞物、挂接碰撞物与分区地面，坐标单位为米。
 struct Stage {
   float x{}, z{}, width{}, height{}, inside = -1000, outside = -1000;
+  bool has_ring{};  // 完整的六项参数才覆盖 stage_data，包括显式关闭地面。
   Settings attached{};
   std::vector<Collider> solids;
 
@@ -222,6 +222,7 @@ struct Stage {
 
   // 分开保存静态几何体和随关节移动的碰撞体，两者的碰撞次序不同。
   bool Read(const std::filesystem::path& path);
+  void Parse(const Parameters& parameters);
 };
 
 // 角色接触不能以压入地面或舞台为代价。ground 与各节点使用相同的碰撞半径。
@@ -244,6 +245,7 @@ struct Frame {
   const PhysicsPose* joints;
   std::span<const MotionLayer> layers;
   OsageClock osage_clock{};
+  Vec stage_wind = wind;  ///< 未乘 WIND 的舞台风，独立调用默认与角色风相同。
 
   /// 动作采样器在混合期间提交旧层和当前层。积分与缓存必须使用同一次步长判定。
   float HairStep(float actor, bool merged = false) const {

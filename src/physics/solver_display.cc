@@ -61,11 +61,13 @@ void Physics::Impl::FitSeam(const Chain& c, int j, const Mat& frame, Vec old,
 
 // 头发主链的旋转会放大子链挂点偏移。显示补偿不得把原本离开身体的子链拉回体内。
 // 快速排除一毫米内的平移，较大修正按本步端点试移。这里不改变粒子或缓存的速度。
-bool Physics::Impl::KeepsAttachments(const Chain& chain) {
-  for (auto& child : chains) {
-    if (child.parent < chain.first ||
-        child.parent >= chain.first + int(chain.nodes.size()))
-      continue;
+bool Physics::Impl::KeepsAttachments(int chain_index) {
+  const auto& chain = chains[chain_index];
+  if (!chain.has_children)
+    return true;
+  // 动作覆盖会交换链参数。只复用装配时的索引，碰撞体和 OPD 标志取当前值。
+  for (int index : child_chains[chain_index]) {
+    auto& child = chains[index];
     const auto& source = scratch[child.parent];
     auto old = source.world, next = display_frames[child.parent - chain.first];
     if (child.end_parent) {
@@ -77,13 +79,16 @@ bool Physics::Impl::KeepsAttachments(const Chain& chain) {
       return false;
     const Vec delta = TransformPoint(next, Pos(child.frame)) -
                       TransformPoint(old, Pos(child.frame));
-    if (Length2(delta) > .010f * .010f)
+    const float distance2 = Length2(delta);
+    if (distance2 > .010f * .010f)
       return false;
-    if (Length2(delta) <= kDisplayGap2)
+    if (distance2 <= kDisplayGap2)
       continue;
     if (child.recorded)
       return false;
     child.settings.Update(body_joints);
+    if (child.settings.shapes.empty())
+      continue;
     for (int j = 0; j < int(child.nodes.size()); ++j) {
       const float radius = child.nodes[j].radius;
       const Vec start = current.particles[child.first + j].tip;
@@ -99,8 +104,9 @@ bool Physics::Impl::KeepsAttachments(const Chain& chain) {
 
 // 显示帧按关节顺序恢复候选。前一段偏移时，下一段尽量指向原端点。
 // 只接受减轻穿入且不破坏已有接触的姿态，所有速度和插值起点仍由固定步持有。
-bool Physics::Impl::TryDisplayChain(const Chain& c, Mat frame, bool stitch,
+bool Physics::Impl::TryDisplayChain(int chain_index, Mat frame, bool stitch,
                                     bool round_contact) {
+  const auto& c = chains[chain_index];
   bool changed = false;
   const auto& cfg = c.settings;
   float ground = stage ? stage->Floor(Pos(frame), cfg.radius) : -1000.f;
@@ -128,16 +134,17 @@ bool Physics::Impl::TryDisplayChain(const Chain& c, Mat frame, bool stitch,
     Scratch fit = s;
     if (changed)
       fit.world = Aim(frame, old - origin, node.limits, cfg.order);
-    Vec delta =
-        DeepestContact(cfg, Pos(Shifted(fit.world, s.span)), node.radius);
-    if (Length2(delta) > tolerance) {
+    Vec tested = changed ? Pos(Shifted(fit.world, s.span)) : old;
+    Vec delta = DeepestContact(cfg, tested, node.radius);
+    const float initial_depth2 = Length2(delta);
+    if (initial_depth2 > tolerance) {
       Vec step = Axis(fit.world) * s.span;
       // 身体和舞台可能在同一段上形成多个接触面。显示层最多重投影三轮，
       // 每轮重新读取最深穿入，避免一次投影后袖口仍残留小幅重叠。
       for (int pass = 0; pass < 3; ++pass) {
         ProjectLinkContact(frame, cfg, node, fit, delta);
-        delta =
-            DeepestContact(cfg, Pos(Shifted(fit.world, s.span)), node.radius);
+        tested = Pos(Shifted(fit.world, s.span));
+        delta = DeepestContact(cfg, tested, node.radius);
         if (Length2(delta) <= kContactTolerance2)
           break;
       }
@@ -165,16 +172,25 @@ bool Physics::Impl::TryDisplayChain(const Chain& c, Mat frame, bool stitch,
     if (stitch)
       FitSeam(c, j, frame, old, fit);
     frame = Shifted(fit.world, s.span);
-    Vec end = Pos(frame);
-    if (Length2(end - old) > .025f * .025f)
+    const Vec end = Pos(frame);
+    const float distance2 = Length2(end - old);
+    if (distance2 > .025f * .025f)
       return false;
-    if (Length2(end - old) > kContactTolerance2) {
-      Vec before = DeepestContact(cfg, old, node.radius);
-      Vec after = DeepestContact(cfg, end, node.radius);
-      if (Length2(after) > std::max(kDisplayGap2, Length2(before)))
-        return false;
+    if (distance2 > kContactTolerance2) {
+      // 限幅、舞台和缝线都能移动候选点。仅在坐标完全相同时复用本节的接触结果。
+      const bool same =
+          end.x == tested.x && end.y == tested.y && end.z == tested.z;
+      const float after = same ? Length2(delta)
+                               : Length2(DeepestContact(cfg, end, node.radius));
+      if (after > kDisplayGap2) {
+        const float before = changed
+                                 ? Length2(DeepestContact(cfg, old, node.radius))
+                                 : initial_depth2;
+        if (after > before)
+          return false;
+      }
       // 横向约束可能把袖摆推回另一侧。复用舞台间隙判定，逐个检查身体碰撞体。
-      if (stitch && (Length2(end - old) > .010f * .010f ||
+      if (stitch && (distance2 > .010f * .010f ||
                      !ClearsStage(cfg.shapes, old, end, node.radius)))
         return false;
       if (!StageClear(stage, old, end, node.radius, ground + node.radius))
@@ -183,7 +199,7 @@ bool Physics::Impl::TryDisplayChain(const Chain& c, Mat frame, bool stitch,
     }
     display_frames[j] = fit.world;
   }
-  if (!changed || (c.head && !KeepsAttachments(c)))
+  if (!changed || (c.head && !KeepsAttachments(chain_index)))
     return false;
   for (auto [index, other, spacing] : c.widths) {
     const auto& s = scratch[c.first + index];
@@ -206,8 +222,9 @@ bool Physics::Impl::TryDisplayChain(const Chain& c, Mat frame, bool stitch,
 void Physics::Impl::FitDisplayChains(std::span<const int> group,
                                      const Frame& input, PhysicsPose& skin,
                                      const Mat& local) {
-  auto apply = [&](const Chain& c, bool stitch, bool round_contact) {
-    if (!TryDisplayChain(c, Mul(ParentFrame(c, input), c.frame), stitch,
+  auto apply = [&](int index, bool stitch, bool round_contact) {
+    const auto& c = chains[index];
+    if (!TryDisplayChain(index, Mul(ParentFrame(c, input), c.frame), stitch,
                          round_contact))
       return;
     for (std::size_t i = 0; i < c.nodes.size(); ++i) {
@@ -237,13 +254,13 @@ void Physics::Impl::FitDisplayChains(std::span<const int> group,
     if (!body_contact && !round_contact)
       continue;
     c.settings.Update(body_joints);
-    apply(c, false, round_contact);
+    apply(index, false, round_contact);
     if (!c.widths.empty())
       seam_chains.push_back(index);
   }
   // 以本层已经接受的整链姿态为基准，只在存在横向缝线时微调剩余接触。
   for (int index : seam_chains)
-    apply(chains[index], true, false);
+    apply(index, true, false);
 }
 
 // 原版实采主骨的 +X 轴直接指向本步粒子。实时入口即使替换整链快照，
@@ -298,17 +315,24 @@ void Physics::Impl::DrawLayer(std::span<const int> group, const Frame& input,
   }
 }
 
+// 重绘或固定步插值时，显示骨架和动作层可能与积分输入不同。
+// 在写蒙皮前统一刷新，发链的局部接触仍由 FitDisplayChains 按需计算。
+void Physics::Impl::PrepareDisplay(const Frame& input) {
+  Select(input.layers);
+  UpdateJoints(input);
+  // 右端整步可能已切场。用显示时刻和当前动作的 0x4F 重新选场，
+  // 不改积分时钟和检查点。下一次 Tick 会按自身时钟重新选择。
+  SelectStage(input, BaseStage(sample_seconds));
+  for (auto& sheet : sheets)
+    if (objects[sheet.source].clips.empty())
+      sheet.settings.Update(body_joints);
+}
+
 // 先插值本层全部节点，校验接触与袖宽后再挂接子链。补偿只写显示姿态。
 void Physics::Impl::Draw(const Frame& input, PhysicsPose& skin,
                          float fraction) {
-  Select(input.layers);
   recorded = 0;
   Mat local = Inverse(input.model);
-  if (has_display_chains || !sheets.empty()) {
-    UpdateJoints(input);
-    if (stage)
-      stage->attached.Update(body_joints);
-  }
   for (auto& group : levels) {
     DrawLayer(group, input, skin, fraction, local);
     // 实机主骨直接跟随完成约束的粒子。仅固定步重建需要额外的显示接触保护。
@@ -324,8 +348,6 @@ void Physics::Impl::Draw(const Frame& input, PhysicsPose& skin,
   }
   for (std::size_t i = 0; i < sheets.size(); ++i) {
     const auto& recording = objects[sheets[i].source];
-    if (recording.clips.empty())
-      sheets[i].settings.Update(body_joints);
     sheets[i].Draw(current.grids[i], input, skin, local, fraction, recording,
                    stage);
     if (!recording.clips.empty())

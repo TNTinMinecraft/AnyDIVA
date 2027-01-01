@@ -178,6 +178,58 @@ void CheckTimeline(Ui& ui, const ChartTimeline& timeline) {
   ImGui::ClearActiveID();
 }
 
+// 窗口、看板和 CSV 录制互相独立。使用实际的 ImGui 控件和窗口状态验证。
+void CheckWindows(Ui& ui) {
+  auto& d = ui.debug;
+  auto& io = ImGui::GetIO();
+  const auto display = io.DisplaySize;
+  const auto performance = [&] { d.Performance(ui.directory, 1, true); };
+  ui.Draw(9, performance);
+  auto* panel = ImGui::FindWindowByName("###PlaybackDebug");
+  Check(panel && panel->HasCloseButton &&
+            !(panel->Flags & (ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove)),
+        "Expected a regular movable debug window");
+  ImGui::SetWindowPos(panel, {30, 60});
+  ImGui::SetWindowSize(panel, {500, 370});
+  ui.Draw(9, performance);
+  Check(panel->Pos.x == 30 && panel->Pos.y == 60 && panel->Size.x == 500 &&
+            panel->Size.y == 370,
+        "Debug window reset user position or size");
+  io.DisplaySize = {380, 270};
+  ui.Draw(9, performance);
+  Check(panel->Pos.x >= 0 && panel->Pos.x + panel->Size.x <= io.DisplaySize.x &&
+            panel->Pos.y >= 0 && panel->Pos.y + panel->Size.y <= io.DisplaySize.y,
+        "Small screen clipped the debug window");
+  io.DisplaySize = display;
+  ImGui::SetWindowSize(panel, {640, 700});
+  ui.Draw(9, [&] { d.Performance(ui.directory, 1, false); }, nullptr, true);
+  Check(!ui.Contains("MV 性能看板"), "MV dashboard enabled for rhythm play");
+  ui.Draw(9, performance, "记录性能");
+  ui.Draw(9, performance, "MV 性能看板");
+  Check(!d.record && d.show_dashboard && d.frames.empty(),
+        "Dashboard depends on CSV recording");
+  d.HideTools();
+  for (int i = 0; i < 100; ++i)
+    d.frame_rate.Push(i == 0 ? 50.f : 20.f);
+  for (int i = 0; i < 2; ++i) {
+    ImGui::NewFrame();
+    ImGui::LogToBuffer();
+    d.Dashboard();
+    ui.output = ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    ImGui::Render();
+  }
+  auto* board = ImGui::FindWindowByName("###MvFrameRate");
+  Check(!panel->Active && board && board->Active &&
+            (board->Flags & ImGuiWindowFlags_NoInputs) == ImGuiWindowFlags_NoInputs &&
+            ui.Contains("FPS") && ui.Contains("50.0") &&
+            ui.Contains("1% Low") && ui.Contains("20.0"),
+        "Hidden debug window interfered with the read-only dashboard");
+  ui.Draw(9, performance, "MV 性能看板");
+  Check(!d.show_dashboard, "Cannot disable dashboard");
+  d = PlaybackDebug{};
+}
+
 // 采样数据是固定数值，用于检查小数点、CSV 列序和导出失败时的用户反馈。
 void CheckPerformance(Ui& ui) {
   auto& d = ui.debug;
@@ -198,7 +250,7 @@ void CheckPerformance(Ui& ui) {
   d.Finish(.125, 16.25f, {.0625f, 1.75f});
   d.Finish(.125, 100, {9, 9});
   auto file = ui.directory / "debug-pv832.csv";
-  ui.Draw(9, [&] { d.Performance(ui.directory, 832); }, "导出 CSV");
+  ui.Draw(9, [&] { d.Performance(ui.directory, 832, true); }, "导出 CSV");
   Check(d.notice.starts_with("已导出"), "CSV feedback");
   std::ifstream in(file);
   std::string head, row;
@@ -215,7 +267,7 @@ void CheckPerformance(Ui& ui) {
               "0.625000,0.750000,0.875000,17,2,0.062500,1.750000"),
       "CSV format");
   // 已存在的普通文件不可作父目录。
-  ui.Draw(9, [&] { d.Performance(file, 832); }, "导出 CSV");
+  ui.Draw(9, [&] { d.Performance(file, 832, true); }, "导出 CSV");
   Check(d.notice.starts_with("导出失败"), "Failed CSV reported success");
   bool failed = false;
   try {
@@ -421,11 +473,14 @@ void CheckGuides(Ui& ui) {
 }
 }  // namespace
 
-// 参数唯一且只读。两条脚本路径分别初始化调试状态，避免筛选、断点和书签跨场复用。
+// 无参验证窗口和性能看板，传入 ROM 时再按分支检查实际脚本。
 int main(int argc, char** argv) try {
-  Check(argc == 2, "Usage: debug_ui_test <rom>");
-  auto rom = Rom::Open(argv[1]);
+  Check(argc <= 2, "Usage: debug_ui_test [rom]");
   Ui ui;
+  CheckWindows(ui);
+  if (argc == 1)
+    return 0;
+  auto rom = Rom::Open(argv[1]);
   for (int branch : {1, 2}) {
     auto timeline =
         ChartTimeline::Load(rom.root / "script/pv_832_easy.dsc", branch);

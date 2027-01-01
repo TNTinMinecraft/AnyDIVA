@@ -393,13 +393,13 @@ void CheckProfiles(const Rom& rom, const fs::path& path) {
       settings.Read(params, name, nodes);
       const auto& route = settings.route;
       const int boc = int(params.Number(name + ".root.boc.length"));
-      Check(settings.raw_collision == std::stoi(row[6]) &&
+      Check(settings.collision == std::stoi(row[6]) &&
                 route.calc_type == std::stoi(row[7]) &&
                 boc == std::stoi(row[8]) &&
                 settings.normal_refs == std::stoi(row[9]) &&
                 (!route.full && route.Combined() == (route.calc_type != 2)),
             "Wrong route fields in " + member + "/" + name);
-      positive += NeedsFullStages(settings.raw_collision, true, false, false);
+      positive += NeedsFullStages(settings.collision, true, false, false);
       type1 += route.calc_type == 1;
       type2 += route.calc_type == 2;
       links += boc;

@@ -63,7 +63,7 @@ void Example(std::ostream& out, const DscScript& script, std::size_t index) {
   Text(out, args.str());
 }
 
-// 独立重建普通和成功分支。按实际脚本分支检查 TARGET 的总数，防止只看标志位。
+// 独立重建两条分支。目标预扫在 PV_END 停止，原始统计和审计轨迹仍覆盖文件尾。
 void Scan(const fs::path& path, const fs::path& root, std::ostream& files,
           std::ostream& counts, std::ostream& trace,
           const std::set<int>& filter, std::optional<int> edit_mode) {
@@ -79,27 +79,37 @@ void Scan(const fs::path& path, const fs::path& root, std::ostream& files,
     ++row.gates.at(cmd.branch);
   }
   std::vector<bool> projected(script.commands.size());
-  std::array<int, 2> targets{};
+  std::array<int, 2> targets{}, after_end{};
   for (int b : {1, 2}) {
     const auto timeline = ChartTimeline::Project(script, b, edit_mode);
     const auto chart = RhythmChart::Read(script, b);
     int expected = 0;
+    bool ended = false;
     for (std::size_t i = 0; i < script.commands.size(); ++i) {
       const auto& cmd = script.commands[i];
       if (!cmd.Enabled(b))
         continue;
       auto& row = stats.at(cmd.op);
       ++row.enabled[b - 1];
-      if (cmd.op == 6)
-        ++expected;
+      // 254F80 与 103CDD49 共用 END / PV_END 出口，二者都不受分支限制。
+      if (cmd.op == 32)
+        ended = true;
+      if (cmd.op == 6) {
+        if (ended)
+          ++after_end[b - 1];
+        else
+          ++expected;
+      }
       if (timeline.routed.at(i)) {
         ++row.routed[b - 1];
         projected[i] = true;
       }
     }
     if (chart.targets != expected)
-      throw std::runtime_error("TARGET count differs on branch " +
-                               std::to_string(b));
+      throw std::runtime_error("TARGET count before PV_END on branch " +
+                               std::to_string(b) + " expected " +
+                               std::to_string(expected) + ", got " +
+                               std::to_string(chart.targets));
     targets[b - 1] = chart.targets;
   }
   // 按原始偏移合并两分支。公共段任一分支接收即视为已投影，不按两条路线重复计数。
@@ -121,7 +131,8 @@ void Scan(const fs::path& path, const fs::path& root, std::ostream& files,
   files << ',' << script.version << ',' << script.modern << ','
         << script.commands.size() << ',' << stats.size() << ','
         << script.MusicTick(1) << ',' << script.MusicTick(2) << ','
-        << targets[0] << ',' << targets[1] << '\n';
+        << targets[0] << ',' << targets[1] << ',' << after_end[0] << ','
+        << after_end[1] << '\n';
   for (const auto& [op, row] : stats) {
     Text(counts, key);
     counts << ',' << op << ',' << script.commands[row.first].Name() << ','
@@ -169,7 +180,7 @@ int Audit(const fs::path& rom, const fs::path& output,
   files.exceptions(std::ios::failbit | std::ios::badbit);
   counts.exceptions(std::ios::failbit | std::ios::badbit);
   files << "script,version,modern,commands,opcodes,music_tick_1,music_tick_2,"
-           "targets_1,targets_2\n";
+           "targets_1,targets_2,post_pv_end_targets_1,post_pv_end_targets_2\n";
   counts << "script,id,name,count,mode0,mode1,mode2,enabled1,enabled2,"
             "routed1,routed2,unprojected,offset,tick,gate,args,"
             "unprojected_offset,unprojected_tick,unprojected_gate,"

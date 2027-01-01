@@ -36,7 +36,7 @@ constexpr const char* kHelp[][6] = {
     {"为菜单、演出和按键音选择输出设备", "切换菜单音乐主题", "调整背景音乐音量",
      "调整打击音量", "调整系统操作音量"},
     {"选择输出画面的显示器", "窗口、无边框桌面或独占全屏",
-     "设置窗口或独占全屏的像素尺寸"},
+     "选择窗口大小，在无边框或全屏下调节会切回窗口"},
     {"选择画质预设，修改单项后显示实际匹配的方案",
      "调整三维画面比例，保留原始菜单分辨率", "选择 MLAA 或 FXAA",
      "调整阴影图精度", "调整平面反射精度"}};
@@ -78,31 +78,24 @@ std::string DisplayValue(const OptionMenu& options, const OptionText& text,
 // 设备列表只在进入选项时建立。拔出设备后提交由 SDL 再次校验，禁止把旧索引当指针使用。
 OptionDevices Enumerate(const WindowChoice& current, bool interactive) {
   OptionDevices devices;
+  // 与 Renderer 创建窗口、ChangeWindow 校验所用的逻辑尺寸下限一致。
+  constexpr OptionDevices::Size minimum{920, 560};
   if (interactive) {
     for (int i = 0; i < SDL_GetNumAudioDevices(0); ++i)
       if (auto name = SDL_GetAudioDeviceName(i, 0))
         devices.audio.emplace_back(name);
     for (int i = 0; i < SDL_GetNumVideoDisplays(); ++i) {
       const char* name = SDL_GetDisplayName(i);
-      auto& display = devices.displays.emplace_back();
-      display.name = name ? name : "显示器 " + std::to_string(i + 1);
-      for (int j = 0; j < SDL_GetNumDisplayModes(i); ++j) {
-        SDL_DisplayMode mode{};
-        if (!SDL_GetDisplayMode(i, j, &mode) && mode.w >= 920 &&
-            mode.h >= 560 && mode.w <= 7680 && mode.h <= 4320)
-          display.sizes.emplace_back(mode.w, mode.h);
-      }
-      if (i == current.display)
-        display.sizes.emplace_back(current.width, current.height);
-      if (display.sizes.empty())
-        display.sizes.emplace_back(1280, 720);
-      auto& sizes = display.sizes;
-      std::sort(sizes.begin(), sizes.end());
-      sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+      SDL_Rect bounds{};
+      // 使用完整桌面逻辑矩形。查询失败保留 SDL 编号，不把后续屏幕前移。
+      if (SDL_GetDisplayBounds(i, &bounds) != 0 && current.display == i)
+        bounds = {0, 0, current.width, current.height};
+      devices.AddDisplay(name ? name : "显示器 " + std::to_string(i + 1),
+                         {bounds.w, bounds.h}, current, minimum);
     }
   }
   if (devices.displays.empty())
-    devices.displays.push_back({"显示器 1", {{1280, 720}}});
+    devices.AddDisplay("显示器 1", {1280, 720}, current, minimum);
   return devices;
 }
 

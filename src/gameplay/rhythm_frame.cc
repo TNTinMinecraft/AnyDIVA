@@ -28,7 +28,7 @@ void RhythmGame::DispatchTargets(double time, int offset_ms) {
     }
     active_slots_ += count;
     const float late = static_cast<float>(time - group.spawn);
-    const float flight = group.flight_seconds > 0.f
+    const float flight = group.flight_seconds >= 0.f
                              ? group.flight_seconds
                              : static_cast<float>(group.hit - group.spawn);
     const float floor =

@@ -1,8 +1,26 @@
 #include "physics/cloth.h"
 
+#include <cmath>
 #include <stdexcept>
 
 namespace anydiva::rig::solver {
+namespace {
+// 30BFFC 反解整张挂点矩阵。最后一行是 [0 0 0 权重和]，统一的仿射逆假设
+// 末项为 1，且奇异时返回单位阵。CLS 求逆失败时保留本列正向矩阵。
+Mat AnchorInverse(const Mat& m) {
+  const Vec x = Axis(m), y{m[4], m[5], m[6]}, z{m[8], m[9], m[10]};
+  const Vec yz = Cross(y, z);
+  const float det = Dot(x, yz);
+  // 次正规数的倒数可能溢出，部分 ARM 浮点模式还会直接把它当作零。
+  if (!std::isnormal(det) || !std::isnormal(m[15]))
+    return m;
+  const Vec u = yz / det, v = Cross(z, x) / det, w = Cross(x, y) / det;
+  const Vec t = -Pos(m) / m[15];
+  return {u.x, v.x, w.x, 0, u.y,       v.y,       w.y,       0,
+          u.z, v.z, w.z, 0, Dot(u, t), Dot(v, t), Dot(w, t), 1.f / m[15]};
+}
+}  // namespace
+
 std::pair<ClothBinding, ClothBinding> Grid::Read(const SkinReader& r,
                                                  std::size_t block,
                                                  const std::string& object,
@@ -54,6 +72,7 @@ void Grid::ReadAnchors(const SkinReader& r, std::size_t pins,
   r.Check(pins, width, 104);
   anchors.resize(width);
   for (auto& column : anchors) {
+    column.clear();
     float total = 0;
     for (int j = 0; j < 4; ++j) {
       auto pos = pins + 40 + 16 * j;
@@ -65,9 +84,8 @@ void Grid::ReadAnchors(const SkinReader& r, std::size_t pins,
       column.push_back({r.Name(pos), weight, r.Matrix(matrices + 64 * index)});
       total += weight;
     }
+    // 30BE5D 直接累加原始权重，重新归一化会改变挂点位置和恢复力方向。
     r.Require(total > 1.e-6f && std::isfinite(total), "Unbound cloth column");
-    for (auto& joint : column)
-      joint.weight /= total;
     pins += 104;
   }
 }
@@ -113,7 +131,7 @@ void Grid::Prepare(const std::string& prefix) {
 Mat Grid::AnchorFrame(const Frame& input, int c) const {
   Mat m{};
   for (const auto& joint : anchors[c]) {
-    auto frame = input.Joint(joint.name, Inverse(joint.inv), "kl_kosi_etc_wj");
+    auto frame = input.Joint(joint.name, joint.bind, "kl_kosi_etc_wj");
     auto deformation = Mul(frame, joint.inv);
     for (int k = 0; k < 16; ++k)
       m[k] += deformation[k] * joint.weight;
@@ -271,8 +289,9 @@ void Grid::Transport(GridState& grid, const Mat& pelvis, bool initial,
     if (grid.transported) {
       // 只有 OPD 转回实时后尚无参考列时，才用骨盆变换兜底。旋转速度及重现清速
       // 属于已有的离散换位保护，与原版已确认的常规跟随分开。
-      const Mat delta = has_anchors ? Mul(anchor, Inverse(grid.anchors[c]))
-                                    : Mul(pelvis, Inverse(grid.carrier));
+      const Mat delta = has_anchors
+                            ? Mul(anchor, AnchorInverse(grid.anchors[c]))
+                            : Mul(pelvis, Inverse(grid.carrier));
       for (int i = width + c; i < int(points.size()); i += width) {
         grid.p[i] = TransformPoint(delta, grid.p[i]);
         grid.velocity[i] =
@@ -297,7 +316,7 @@ void Grid::CacheLocal(GridState& grid) const {
   grid.local_position.resize(grid.p.size() - width);
   grid.local_velocity.resize(grid.p.size() - width);
   for (int c = 0; c < width; ++c) {
-    const Mat local = Inverse(grid.anchors[c]);
+    const Mat local = AnchorInverse(grid.anchors[c]);
     for (int i = width + c; i < int(points.size()); i += width) {
       grid.local_position[i - width] = TransformPoint(local, grid.p[i]);
       grid.local_velocity[i - width] = TransformVector(local, grid.velocity[i]);
@@ -341,7 +360,8 @@ void Grid::Step(GridState& grid, const Frame& input, bool initial, bool resumed,
     SeedRows(grid, stage, ground);
   for (int pass = 0; pass < (initial ? 16 : 1); ++pass) {
     // 30F110 的全局替代向量只替换重力，风和按行衰减的恢复力仍由 predict 叠加。
-    Predict(grid, input.wind, acceleration, initial);
+    // 5972F9 在预热前调用 597330，用舞台风覆盖配置时写入的角色风。
+    Predict(grid, input.stage_wind, acceleration, initial);
     Constrain(p);
     Project(grid, stage, ground, initial ? 1.f : scale);
   }
@@ -360,7 +380,7 @@ void Grid::Interpolate(const GridState& grid, const Frame& input,
   for (int c = 0; c < width; ++c) {
     // 同一张布的两端可能分别绑定在左右腿上。显示子帧使用本列的参考方向，不复用骨盆。
     const Mat adjust = grid.transported
-                           ? Mul(frames[c], Inverse(grid.anchors[c]))
+                           ? Mul(frames[c], AnchorInverse(grid.anchors[c]))
                            : Identity();
     for (int i = width + c; i < int(points.size()); i += width) {
       const Vec current = grid.p[i] - grid.p[i - width];
@@ -399,12 +419,8 @@ bool Grid::KeepsWidth(int i, Vec end) const {
   return true;
 }
 
-void Grid::FitColumn(
-    int c, const Stage* stage, float ground,
-    std::span<const physics_detail::Collider> contacts) {
-  // 显示补偿必须看到与固定步相同的三组碰撞体。此前这里只传入服装
-  // 自身形状，舞台上的随骨碰撞体在子帧会被遗漏，导致身体或舞台穿入。
-  physics_detail::ClothContact contact{contacts, settings.radius};
+void Grid::FitColumn(int c, const Stage* stage, float ground,
+                     const physics_detail::ClothContact& contact) {
   int rows = int(points.size()) / width, start = rows;
   column[0] = drawn[c];
   for (int row = 1; row < rows; ++row) {
@@ -449,30 +465,19 @@ void Grid::Draw(const GridState& grid, const Frame& input, PhysicsPose& skin,
       Interpolate(grid, input, fraction);
     else
       drawn = grid.p;
-    const bool has_contacts =
-        !settings.shapes.empty() ||
-        (stage && (!stage->solids.empty() || !stage->attached.shapes.empty()));
-    if (has_contacts) {
+    physics_detail::ClothContact contact{settings.shapes, settings.radius};
+    if (stage) {
+      contact.solids = stage->solids;
+      contact.attached = stage->attached.shapes;
+    }
+    if (!contact.Empty()) {
       // 同一物理步可能先画子帧再画整帧，校验角界时不能沿用旧的首列矩阵。
       if (fraction >= 1)
         frames[0] = AnchorFrame(input, 0);
       float ground =
           stage ? stage->Floor(drawn[width - 1], settings.radius) : -1000.f;
-      std::vector<physics_detail::Collider> contacts;
-      contacts.reserve(settings.shapes.size() +
-                       (stage ? stage->solids.size() +
-                                    stage->attached.shapes.size()
-                              : 0));
-      if (stage) {
-        contacts.insert(contacts.end(), stage->solids.begin(),
-                       stage->solids.end());
-        contacts.insert(contacts.end(), stage->attached.shapes.begin(),
-                       stage->attached.shapes.end());
-      }
-      contacts.insert(contacts.end(), settings.shapes.begin(),
-                      settings.shapes.end());
       for (int c = 0; c < width; ++c)
-        FitColumn(c, stage, ground, contacts);
+        FitColumn(c, stage, ground, contact);
     }
     for (auto& p : drawn)
       p = TransformPoint(inv, p);

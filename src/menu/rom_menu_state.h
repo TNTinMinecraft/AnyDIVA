@@ -22,6 +22,7 @@
 #include "menu/shirt_editor.h"
 #include "menu/timing_adjust.h"
 #include "pipeline/pipeline.h"
+#include "player/player.h"
 
 namespace anydiva {
 
@@ -128,11 +129,13 @@ class RomMenu::State {
     kVocal,
     kSuccess,
     kVideo,
+    kPracticeStart,
     kDifficulty
   };
   using VocalList = std::vector<std::pair<std::filesystem::path, std::string>>;
   const VocalList& VocalTracks();
   std::string SelectVocal(int direction);
+  Mode StartMode() const;
   Setting SettingAt(int row) const;
   bool SettingEnabled(Setting item);
   void MoveSettingFocus(int step);
@@ -361,7 +364,9 @@ class RomMenu::State {
   VocalList vocal_tracks_;
   const Chart* success_chart_{};  // 借用曲库内不可变的谱面。
   bool has_success_{};
+  bool has_video_{};
   bool registering_{};  // 歌单登记不改变播放模式，返回歌单而非主菜单。
+  PlaylistSelection registration_;
   double focus_changed_ = page_opened_;
 
   double exit_opened_ = -1;

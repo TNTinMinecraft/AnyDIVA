@@ -133,6 +133,7 @@ struct Physics::Impl {
   std::vector<std::vector<int>>
       hair_levels;  // 仅用于固定步头发显示衔接，预演使用完整 levels。
   std::vector<int> hair_roots;  // 每个子链沿父关节回溯到的动画挂点所属链。
+  std::vector<std::vector<int>> child_chains;  // 仅直接挂接，按装配顺序。
   std::vector<solver::Grid> sheets;
   std::vector<solver::Tie> ties;
   PhysicsPose binds, body_joints;
@@ -282,13 +283,14 @@ struct Physics::Impl {
   void LinkDisplayChains(const std::vector<int>& owner);
   void FitSeam(const solver::Chain& c, int j, const Mat& frame, Vec old,
                solver::Scratch& fit) const;
-  bool KeepsAttachments(const solver::Chain& chain);
-  bool TryDisplayChain(const solver::Chain& c, Mat frame, bool stitch,
+  bool KeepsAttachments(int chain_index);
+  bool TryDisplayChain(int chain_index, Mat frame, bool stitch,
                        bool round_contact);
   void FitDisplayChains(std::span<const int> group, const solver::Frame& input,
                         PhysicsPose& skin, const Mat& local);
   void DrawLayer(std::span<const int> group, const solver::Frame& input,
                  PhysicsPose& skin, float fraction, const Mat& local);
+  void PrepareDisplay(const solver::Frame& input);
   void Draw(const solver::Frame& input, PhysicsPose& skin, float fraction);
 
   // 时间轴、参考系迁移、检查点与公开查询。
@@ -299,7 +301,8 @@ struct Physics::Impl {
   void UpdateJoints(const solver::Frame& input);
   void Colliders(const solver::Frame& input);
   Mat ParentFrame(const solver::Chain& chain, const solver::Frame& input) const;
-  solver::Stage* BaseStage() const;
+  solver::Stage* BaseStage(double seconds) const;
+  solver::Stage* BaseStage() const { return BaseStage(ClockSeconds()); }
   void SelectStage(const solver::Frame& input, solver::Stage* base_stage);
   Mat HeadFrame(const solver::Frame& input) const;
   void UpdateCarrier(const solver::Frame& input, bool initial);

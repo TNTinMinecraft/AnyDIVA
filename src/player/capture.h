@@ -28,6 +28,7 @@ class FrameCapture {
   bool requested_{};
   bool warmup_{};
   std::chrono::steady_clock::time_point timer_;
+  bool previous_mv_frame_{};
   std::vector<double> intervals_;
 
   struct LiveFrame {
@@ -64,6 +65,9 @@ class FrameCapture {
 
   /// 请求当前窗口下一张可见帧，文件名取实际绘制的时刻。
   void Request() noexcept { requested_ = true; }
+
+  /// 窗口不可绘制时断开采样，恢复后的第一帧只建立新基准。
+  void BreakInterval() { previous_mv_frame_ = false; }
 
 #ifdef ANYDIVA_METAL_PRESENT
   /// 队列与单次连续演出同寿命。暂停或切歌时旧通知不会再影响新演出。

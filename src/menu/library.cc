@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -223,6 +224,9 @@ void Library::RequestAssetReload() {
   request.descending = descending_;
   request.search = search_;
   request.alternate_videos = alternate_videos_;
+  request.rhythm_videos = rhythm_videos_;
+  request.registrations = registrations_;
+  request.practice_start = practice_start_;
   if (game_)
     game_->CapturePage(request);
   cancel_reload_ = false;
@@ -256,6 +260,8 @@ void Library::RestoreAssetReload(const AssetReload& request) {
   if (dlc_edited_)
     dlc_enabled_ = request.dlc;
   alternate_videos_ = request.alternate_videos;
+  rhythm_videos_ = request.rhythm_videos;
+  registrations_ = request.registrations;
   level_ = request.level;
   category_ = request.category;
   sort_ = request.sort;
@@ -274,8 +280,13 @@ void Library::RestoreAssetReload(const AssetReload& request) {
     song_ = rom_.Find(request.pv);
     Refresh(request.index);
   }
+  const bool selected = song_ && song_->id == request.pv;
+  if (selected) {
+    practice_start_ = std::max(0, request.practice_start);
+    practice_start_ = std::min(practice_start_, PracticeLimit());
+  }
   if (game_)
-    game_->RestorePage(request, song_ && song_->id == request.pv);
+    game_->RestorePage(request, selected);
 }
 
 void Library::SetTheme(int theme) {
@@ -370,19 +381,43 @@ bool Library::CanChangeVideo() const {
 }
 
 // ROM 菜单和 ImGui 只改本曲选择。进入加载线程前才展开场次，取消不污染曲库。
-void Library::ToggleVideo() {
+void Library::ToggleVideo(bool rhythm) {
   if (!CanChangeVideo())
     return;
-  if (!alternate_videos_.erase(song_->id))
-    alternate_videos_.insert(song_->id);
+  auto& selected = rhythm ? rhythm_videos_ : alternate_videos_;
+  if (!selected.erase(song_->id))
+    selected.insert(song_->id);
   MenuOperation("se_ft_music_selector_set_change_01");
+}
+
+// 6F8AF4 通常给结尾保留 30 秒。同曲可保留更靠后的标记，
+// 重新挂载导致标记已越过整首曲目时才回落到默认上限。
+int Library::PracticeLimit() const {
+  if (!(duration_ >= 30.))
+    return 0;
+  const int last =
+      int(std::min(duration_ - 30., double(std::numeric_limits<int>::max())));
+  return practice_start_ < duration_ ? std::max(last, practice_start_) : last;
+}
+
+// 普通加入歌单的曲目沿用鉴赏选项。通过登记面板确认过的曲目优先取自己的记录。
+PlaylistSelection Library::Selection(Mode mode, bool playlist) const {
+  if (playlist) {
+    if (auto it = registrations_.find(song_->id); it != registrations_.end())
+      return it->second;
+  }
+  const bool alternate =
+      (mode == Mode::kMovie && alternate_videos_.contains(song_->id)) ||
+      (mode == Mode::kRhythm && rhythm_videos_.contains(song_->id));
+  return {level_, branch_, alternate};
 }
 
 // 先检查音频、谱面和已保存阵容，资源失败时保留菜单音频和当前选择。
 void Library::Launch(Mode mode, bool playlist) {
   if (!song_ || result_)
     return;
-  auto selected = catalog::FindChart(song_, level_);
+  const auto choice = Selection(mode, playlist);
+  auto selected = catalog::FindChart(song_, choice.level);
   if (!selected && mode != Mode::kMovie) {
     error = "此曲没有可用谱面";
     return;
@@ -413,18 +448,19 @@ void Library::Launch(Mode mode, bool playlist) {
     error = std::string("无法读取演出阵容  ") + e.what();
     return;
   }
-  const bool alternate = mode == Mode::kMovie &&
-                         alternate_videos_.contains(song_->id) &&
-                         CanChangeVideo();
-  if (alternate && !selected)
+  if (choice.alternate && !selected)
     selected = song_->Choose();
+  const bool alternate =
+      choice.alternate && selected && song_->HasAlternateVideo(*selected);
   Request request{selected ? song_->ForChart(*selected, alternate) : *song_,
                   mode,
                   std::move(cast),
-                  level_,
+                  choice.level,
                   playlist,
                   toon_,
-                  branch_};
+                  choice.branch};
+  if (mode == Mode::kPractice)
+    request.start = practice_start_;
   request.song.audio_path = audio_path;
   // 6F2CCD 到 6F2DB9 只在普通节奏游戏确认后清除当前谱面的 NEW。
   // 试听、MV、练习和歌单登记不影响其他难度。资源校验失败时保留标志。

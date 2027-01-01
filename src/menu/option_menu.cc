@@ -13,9 +13,13 @@ constexpr double kConfirmSeconds = 15;
 constexpr int kLayerIds[][5] = {
     {17, 1, 2, 3, 4}, {5, 6, 7}, {10, 11, 12, 14, 16}};
 constexpr int kRowCounts[] = {6, 5, 3, 5};
-// 本机渲染器的预设映射。保留高档默认值，避免仅进入图形页就改变旧版画面。
-constexpr SceneQuality kPresets[] = {{50, 1, 1}, {75, 2, 2}, {100, 3, 3}};
-constexpr int kPresetAa[] = {1, 1, 0};
+// 5F4C60。播放器内部的 MLAA 为 0，FXAA 为 1。
+struct GraphicsPreset {
+  SceneQuality quality;
+  int aa;
+};
+constexpr GraphicsPreset kPresets[] = {
+    {{50, 0, 0}, 1}, {{80, 2, 2}, 1}, {{100, 4, 4}, 0}};
 
 // 负向越界也要循环。不可用设备的空列表留在系统默认位置。
 int Cycle(int index, int step, int count) {
@@ -28,6 +32,36 @@ int Index(const std::vector<T>& list, const T& value) {
   return pos == list.end() ? 0 : int(pos - list.begin());
 }
 }  // namespace
+
+void OptionDevices::AddDisplay(std::string name, Size desktop,
+                               const WindowChoice& current, Size minimum) {
+  // C1B2D0 表序。6C1E87、6C1E94 分别检查宽高，窗口尺寸无需显卡提供独占模式。
+  static constexpr Size candidates[] = {
+      {800, 600},   {1024, 768},  {1152, 864},  {1176, 664},  {1200, 960},
+      {1280, 720},  {1280, 768},  {1280, 800},  {1280, 960},  {1280, 1024},
+      {1360, 768},  {1366, 768},  {1440, 900},  {1600, 900},  {1600, 1024},
+      {1600, 1200}, {1680, 1050}, {1920, 1080}, {1920, 1200}, {1920, 1440},
+      {2048, 1152}, {2560, 1440}, {3840, 2160}};
+  auto fits = [&](Size s) {
+    return s.first > 0 && s.second > 0 && s.first >= minimum.first &&
+           s.second >= minimum.second &&
+           s.first <= desktop.first && s.second <= desktop.second;
+  };
+  auto& display = displays.emplace_back(Display{std::move(name), desktop, {}});
+  auto& sizes = display.sizes;
+  for (auto s : candidates)
+    if (fits(s))
+      sizes.push_back(s);
+  // 用户自行拖出的尺寸只在放得下的屏幕保留。原生全屏尺寸不混入窗口列表。
+  Size custom{current.width, current.height};
+  if (!current.mode && fits(custom)) {
+    auto it = std::lower_bound(sizes.begin(), sizes.end(), custom);
+    if (it == sizes.end() || *it != custom)
+      sizes.insert(it, custom);
+  }
+  if (sizes.empty() && fits(desktop))
+    sizes.push_back(desktop);
+}
 
 void OptionMenu::Open(OptionValues values, OptionDevices devices, double now) {
   saved_ = draft_ = std::move(values);
@@ -77,8 +111,11 @@ OptionMenu::Action OptionMenu::Tick(double now) {
 }
 
 int OptionMenu::Preset() const {
+  if (draft_.custom)
+    return 3;
   for (int i = 0; i < 3; ++i)
-    if (draft_.system.quality == kPresets[i] && draft_.aa == kPresetAa[i])
+    if (draft_.system.quality == kPresets[i].quality &&
+        draft_.aa == kPresets[i].aa)
       return i;
   return 3;
 }
@@ -90,11 +127,15 @@ void OptionMenu::ResetPage() {
     draft_.theme = 1;
     draft_.volume.fill(.7f);
     draft_.stage_volume = .7f;
-  } else if (page_ == Page::kDisplay) {
-    draft_.system.window = {0, 0, 1280, 720};
+  } else if (page_ == Page::kDisplay && !devices_.displays.empty()) {
+    // 6C90FD 默认主显示器、全屏、自动尺寸。SDL 主显示器固定在首项。
+    const auto& primary = devices_.displays.front();
+    if (!primary.sizes.empty())
+      draft_.system.window = {0, 2, primary.desktop.first, primary.desktop.second};
   } else if (page_ == Page::kGraphics) {
-    draft_.system.quality = {};
-    draft_.aa = 0;
+    draft_.system.quality = kPresets[2].quality;
+    draft_.aa = kPresets[2].aa;
+    draft_.custom = false;
   }
 }
 
@@ -127,32 +168,52 @@ void OptionMenu::Adjust(int step) {
       }
       break;
     case Page::kDisplay: {
-      int count = int(devices_.displays.size());
+      const int count = int(devices_.displays.size());
       if (!count)
         break;
-      if (row_ == 1) {
-        window.mode = Cycle(window.mode, step, 3);
+      int screen = std::max(0, window.display) % count;
+      // 某块屏幕查询失败时保留 SDL 编号，并允许从两侧跳过该项。
+      if (!row_) {
+        for (int i = 0; i < count; ++i) {
+          screen = Cycle(screen, step, count);
+          if (!devices_.displays[screen].sizes.empty())
+            break;
+        }
+      }
+      const auto& display = devices_.displays[screen];
+      const auto& sizes = display.sizes;
+      if (sizes.empty())
         break;
+      // 6C7009 非窗口模式使用自动尺寸。6C702F、6C7043 切回窗口或在
+      // 全屏下调分辨率时，从当前显示器可用的最后一项开始，两个方向一致。
+      int mode = window.mode;
+      if (row_ == 1)
+        mode = Cycle(mode, step, 3);
+      if (row_ == 2)
+        mode = 0;
+      auto size = mode ? display.desktop : sizes.back();
+      if (!mode && !window.mode) {
+        const auto it = std::find(sizes.begin(), sizes.end(),
+                                  std::pair{window.width, window.height});
+        if (it != sizes.end())
+          size = sizes[Cycle(int(it - sizes.begin()), row_ == 2 ? step : 0,
+                             int(sizes.size()))];
       }
-      window.display =
-          Cycle(std::max(0, window.display), row_ ? 0 : step, count);
-      const auto& sizes = devices_.displays[window.display].sizes;
-      if (!sizes.empty()) {
-        const int at = Index(sizes, std::pair{window.width, window.height});
-        auto [width, height] =
-            sizes[Cycle(at, row_ ? step : 0, int(sizes.size()))];
-        window.width = width;
-        window.height = height;
-      }
+      window = {screen, mode, size.first, size.second};
       break;
     }
     case Page::kGraphics:
       if (!row_) {
-        int preset = Preset();
-        preset = preset == 3 ? (step > 0 ? 0 : 2) : Cycle(preset, step, 3);
-        quality = kPresets[preset];
-        draft_.aa = kPresetAa[preset];
-      } else if (row_ == 1)
+        const int preset = Cycle(Preset(), step, 4);
+        draft_.custom = preset == 3;
+        if (!draft_.custom) {
+          quality = kPresets[preset].quality;
+          draft_.aa = kPresets[preset].aa;
+        }
+        break;
+      }
+      draft_.custom = false;
+      if (row_ == 1)
         quality.percent =
             SceneQuality::kMinPercent +
             Cycle(quality.percent - SceneQuality::kMinPercent, step,
@@ -295,7 +356,8 @@ std::string OptionMenu::Value(int row) const {
                    : "默认显示器";
       if (row == 1)
         return modes[w.mode];
-      return std::to_string(w.width) + " × " + std::to_string(w.height);
+      auto value = std::to_string(w.width) + " × " + std::to_string(w.height);
+      return w.mode ? "(" + value + ")" : value;
     }
     case Page::kGraphics: {
       constexpr const char* levels[] = {"低", "中", "高", "自定义"};

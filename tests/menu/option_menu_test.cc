@@ -1,5 +1,6 @@
 #include "menu/option_menu.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -25,11 +26,11 @@ void Require(bool pass, const char* message) {
 OptionMenu MakeMenu() {
   OptionMenu menu;
   anydiva::OptionDevices devices;
-  devices.displays = {{"first", {{1280, 720}, {1920, 1080}}},
-                      {"second", {{1600, 900}}}};
   devices.audio = {"", "speaker"};
   anydiva::OptionValues values;
-  values.system.window = {0, 0, 1280, 720};
+  values.system.window = {0, 0, 1920, 1080};
+  devices.AddDisplay("first", {1920, 1080}, values.system.window);
+  devices.AddDisplay("second", {1600, 900}, values.system.window);
   values.volume = {.72f, .42f, .25f};
   values.stage_volume = .31f;
   menu.Open(values, devices, 0);
@@ -79,6 +80,79 @@ void Timeout() {
   Require(m.Current() == Page::kTop && m.Row() == 0, "sound exit");
 }
 
+// C1B2D0 表按窗口逻辑尺寸过滤。超宽屏的自动尺寸不等于最后一个窗口候选。
+void DisplaySizes() {
+  using anydiva::OptionDevices;
+  using anydiva::WindowChoice;
+  OptionDevices original;
+  original.AddDisplay("HD", {1920, 1080}, {});
+  original.AddDisplay("Wide", {3440, 1440}, {});
+  original.AddDisplay("UHD", {3840, 2160}, {});
+  Require(original.displays[0].sizes.size() == 17 &&
+              original.displays[1].sizes.size() == 22 &&
+              original.displays[2].sizes.size() == 23,
+          "original resolution limits");
+
+  anydiva::OptionValues values;
+  values.system.window = {1, 0, 1377, 825};
+  OptionDevices devices;
+  for (const auto& display : original.displays)
+    devices.AddDisplay(display.name, display.desktop, values.system.window,
+                       {920, 560});
+  const auto& hd = devices.displays[0].sizes;
+  Require(hd.front() == OptionDevices::Size{1024, 768} &&
+              std::count(hd.begin(), hd.end(), OptionDevices::Size{1377, 825}) == 1,
+          "renderer minimum or custom window size");
+  for (auto direction : {SDLK_LEFT, SDLK_RIGHT}) {
+    OptionMenu m;
+    m.Open(values, devices, 0);
+    m.Focus(1, 0);
+    m.Key(SDLK_RETURN, 0);
+    const auto& w = m.Draft().system.window;
+    m.Key(SDLK_LEFT, 0);
+    Require(w == WindowChoice{0, 0, 1377, 825}, "custom size lost on move");
+    m.Key(SDLK_RIGHT, 0);
+    m.Focus(1, 0);
+    m.Key(direction, 0);
+    const int mode = direction == SDLK_LEFT ? 2 : 1;
+    Require(w == WindowChoice{1, mode, 3440, 1440} &&
+                m.Value(2) == "(3440 × 1440)",
+            "fullscreen must use the complete desktop");
+    m.Key(direction == SDLK_LEFT ? SDLK_RIGHT : SDLK_LEFT, 0);
+    Require(w == WindowChoice{1, 0, 2560, 1440},
+            "returning to windowed mode should select the largest window");
+    m.Key(direction, 0);
+    m.Focus(0, 0);
+    m.Key(SDLK_LEFT, 0);
+    Require(w == WindowChoice{0, mode, 1920, 1080}, "stale auto size on move");
+    m.Key(SDLK_RIGHT, 0);
+    m.Focus(2, 0);
+    m.Key(direction, 0);
+    Require(w == WindowChoice{1, 0, 2560, 1440},
+            "editing auto size should return to the largest window");
+    m.Key(SDLK_RIGHT, 0);
+    Require(w == WindowChoice{1, 0, 1024, 768}, "window resolution wrap");
+    m.Key(SDLK_RETURN, 0);
+    Require(m.Tick(15) == Action::kRevert && w == values.system.window,
+            "display timeout lost original custom size");
+    m.Key(SDLK_r, 16);
+    Require(m.Key(SDLK_y, 16) == Action::kPreview &&
+                w == WindowChoice{0, 2, 1920, 1080},
+            "display reset should preview primary fullscreen");
+  }
+  devices.AddDisplay("unavailable", {}, values.system.window);
+  devices.AddDisplay("last", {1920, 1080}, values.system.window);
+  OptionMenu m;
+  m.Open(values, devices, 0);
+  m.Focus(1, 0);
+  m.Key(SDLK_RETURN, 0);
+  m.Key(SDLK_RIGHT, 0);
+  m.Key(SDLK_RIGHT, 0);
+  Require(m.Draft().system.window.display == 4, "preserve SDL display index");
+  m.Key(SDLK_LEFT, 0);
+  Require(m.Draft().system.window.display == 2, "skip unavailable display");
+}
+
 void DisplayAndGraphics() {
   auto m = MakeMenu();
   m.Focus(1, 0);
@@ -103,8 +177,8 @@ void DisplayAndGraphics() {
   Require(m.Draft().system.quality.percent == 50, "render percentage wrap");
   m.Focus(3, 1);
   m.Key(SDLK_LEFT, 1);
-  Require(m.Draft().system.quality.shadow == 2 &&
-              m.Saved().system.quality.shadow == 3,
+  Require(m.Draft().system.quality.shadow == 3 &&
+              m.Saved().system.quality.shadow == 4,
           "quality snapshot");
   m.Key(SDLK_RETURN, 2);
   m.PreviewFailed(2);
@@ -113,6 +187,38 @@ void DisplayAndGraphics() {
   m.Key(SDLK_RETURN, 3);
   m.Key(SDLK_ESCAPE, 3);
   Require(m.Current() == Page::kTop && m.Row() == 2, "restore focus");
+}
+
+void GraphicsPresets() {
+  using anydiva::SceneQuality;
+  auto m = MakeMenu();
+  m.Focus(2, 0);
+  m.Key(SDLK_RETURN, 0);
+  auto check = [&](int preset, SceneQuality quality, int aa) {
+    Require(m.Preset() == preset && m.Draft().system.quality == quality &&
+                m.Draft().aa == aa,
+            "wrong render preset or antialiasing");
+  };
+  check(2, {100, 4, 4}, 0);
+  m.Key(SDLK_RIGHT, 0);
+  check(3, {100, 4, 4}, 0);
+  m.Key(SDLK_RIGHT, 0);
+  check(0, {50, 0, 0}, 1);
+  m.Key(SDLK_RIGHT, 0);
+  check(1, {80, 2, 2}, 1);
+  m.Focus(1, 0);
+  m.Key(SDLK_LEFT, 0);
+  check(3, {79, 2, 2}, 1);
+  m.Key(SDLK_RIGHT, 0);
+  check(1, {80, 2, 2}, 1);
+  m.Key(SDLK_RETURN, 1);
+  Require(m.Tick(16) == Action::kRevert, "graphics preview timeout");
+  check(2, {100, 4, 4}, 0);
+  m.Focus(0, 17);
+  m.Key(SDLK_LEFT, 17);
+  m.Key(SDLK_r, 17);
+  Require(m.Key(SDLK_y, 17) == Action::kPreview, "reset graphics");
+  check(2, {100, 4, 4}, 0);
 }
 
 void RootCommands() {
@@ -152,7 +258,18 @@ void RenderResolution() {
                 native.RenderPixels(1080, 2) == 2160);
   constexpr SceneQuality reduced{67};
   static_assert(reduced.RenderPixels(1920) == 1286 &&
-                reduced.RenderPixels(1080) == 724);
+                reduced.RenderPixels(1080) == 723);
+  static_assert(SceneQuality{80}.RenderPixels(1920) == 1536 &&
+                SceneQuality{80}.RenderPixels(1080) == 864);
+  constexpr int shadow[] = {1024, 1280, 1536, 1792, 2048};
+  constexpr int reflection[] = {256, 320, 384, 448, 512};
+  for (int level = 0; level < 5; ++level) {
+    const SceneQuality quality{100, level, level};
+    Require(quality.ShadowSize(false) == shadow[level] &&
+                quality.ShadowSize(true) == shadow[level] / 2 &&
+                quality.ReflectionWidth() == reflection[level],
+            "incorrect shadow or reflection scale");
+  }
   static_assert(SceneQuality{50}.RenderPixels(1080, 2) == 1080);
   static_assert(SceneQuality{1}.RenderPixels(1080) == 540 &&
                 SceneQuality{125}.RenderPixels(1080) == 1080);
@@ -203,7 +320,9 @@ void RoundTrip(const std::filesystem::path& folder) {
 int main(int argc, char** argv) {
   try {
     Timeout();
+    DisplaySizes();
     DisplayAndGraphics();
+    GraphicsPresets();
     RootCommands();
     RenderResolution();
     ArchiveStatus();

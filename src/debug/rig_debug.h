@@ -90,7 +90,8 @@ struct RigFrame {
   std::array<Mat, 201> world;
   std::array<std::string_view, 201> names;
   std::array<int, 201> parents;
-  Vec wind;
+  Vec stage_wind{};
+  float wind_scale = 1.f;
   PhysicsReport physics;
   std::optional<InstrumentState> instrument;
   std::vector<ItemClock> item_clocks;

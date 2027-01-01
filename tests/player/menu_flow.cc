@@ -65,15 +65,20 @@ void CheckDebugPages(Show& show, Renderer& renderer, Library& library,
   press(SDLK_F4, KMOD_SHIFT);
   Require(show.playback.tab == 13, "Shift-F4 did not wrap to render");
 
-  // F7 必须暂时隐藏已打开的放大镜。只有明确请求的工具可以单独出现。
+  // 看板独立于调试窗口和 F7，原有放大镜与 F12 叠加仍各自受控。
+  show.playback.show_dashboard = true;
   auto tool_frame = [&] {
     Require(renderer.begin(), "No debug tool frame");
     show.Draw(renderer, scores, show.audio->Time());
     renderer.end();
     Require(!visible("###Transport") && !visible("###PlaybackDebug"),
             "F12 restored the hidden playback panels");
+    Require(visible("###MvFrameRate"), "Hiding debug also hid MV performance");
   };
   const char* zoom = "像素放大镜  Ctrl+F12";
+  press(SDLK_F1);
+  tool_frame();
+  press(SDLK_F1);
   press(SDLK_F7);
   tool_frame();
   Require(!visible(zoom), "F7 left the magnifier visible");
@@ -103,7 +108,8 @@ void CheckDebugPages(Show& show, Renderer& renderer, Library& library,
   // F10 恢复临时屏蔽的图层，保留 F5/F6 刚选的画质，退出时也不能回写默认值。
   press(SDLK_F10);
   const auto& quality = renderer.Graphics().Settings();
-  Require(!show.playback.overlay && show.playback.draw_stage &&
+  Require(!show.playback.overlay && !show.playback.show_dashboard &&
+              show.playback.draw_stage &&
               quality.scale == (original.scale + 1) % 3 &&
               quality.aa == (original.aa + 1) % 3 &&
               show.notice.find("恢复") != std::string::npos,

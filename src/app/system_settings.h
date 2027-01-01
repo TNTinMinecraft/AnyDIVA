@@ -19,14 +19,23 @@ struct WindowChoice {
 struct SceneQuality {
   static constexpr int kMinPercent = 50, kMaxPercent = 100;
   int percent = kMaxPercent;
-  int shadow = 3;
-  int reflection = 3;
+  int shadow = 4;
+  int reflection = 4;
   bool operator==(const SceneQuality&) const = default;
 
-  /// 只在最终尺寸上取整。超采样档位 0、1、2 对应 1、1.5、2 倍。
+  /// 4A5AA6 按比例截断缩图尺寸。超采样档位 0、1、2 对应 1、1.5、2 倍。
   constexpr int RenderPixels(int pixels, int scale = 0) const {
     const int ratio = std::clamp(percent, kMinPercent, kMaxPercent);
-    return std::max(1, (pixels * (scale + 2) * ratio + 100) / 200);
+    return std::max(ratio < 100 ? 4 : 1, pixels * (scale + 2) * ratio / 200);
+  }
+
+  /// CBBEC0 的五档为 4/8 到 8/8。MM 非 SSS 使用较小的阴影基准图。
+  constexpr int ShadowSize(bool compact) const {
+    return (compact ? 128 : 256) * (4 + std::clamp(shadow, 0, 4));
+  }
+
+  constexpr int ReflectionWidth() const {
+    return 64 * (4 + std::clamp(reflection, 0, 4));
   }
 };
 

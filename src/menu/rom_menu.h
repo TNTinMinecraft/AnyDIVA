@@ -13,6 +13,13 @@ class Renderer;
 struct AssetReload;
 struct PipelineSettings;
 
+/// 歌单登记确认时保留的演出选项，独立于选择器之后的难度和鉴赏开关。
+struct PlaylistSelection {
+  int level{};
+  int branch{1};
+  bool alternate{};
+};
+
 namespace sprites {
 struct Draw;
 }

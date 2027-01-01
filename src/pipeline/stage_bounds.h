@@ -169,20 +169,37 @@ struct BlendOrder {
   bool by_radius{};
   int alpha_key = AlphaOrder{}.Key();
 
+  enum class Source { kSubmission, kSphere, kVertices };
+
+  /// 4DA470 只对三组的混合队列 22、25、28 排视深。4D9DA0 重扫同一个
+  /// 透明度桶时，不透明和镂空子队列沿用提交顺序，无需遍历变形顶点。
+  static Source SortSource(bool actor, const SceneBatch& batch) {
+    if (batch.alpha_order.queue && !batch.alpha_order.Blended())
+      return Source::kSubmission;
+    return !actor && batch.stage_blend ? Source::kSphere : Source::kVertices;
+  }
+
   /// 原版 45D1E5 按网格属性分组。45EEC0 直接比较父网格半径，45DD90
   /// 只变换子网格球心，不能因为植被跨越眼平面就把它移到玻璃后方。
   static BlendOrder ForInstance(const float* view, const SceneMatrix& model,
                                 const StageBounds& box, bool actor,
                                 const SceneBatch& batch, size_t index) {
-    if (!actor && batch.stage_blend) {
+    const auto source = SortSource(actor, batch);
+    const int key = batch.alpha_order.Key();
+    if (source == Source::kSubmission)
+      return {0.f, index, false, key};
+    if (source == Source::kSphere) {
       const auto& sphere = *batch.stage_blend;
-      if (sphere.sort_by_radius)
+      if (sphere.sort_by_radius && !batch.alpha_order.queue)
         return {sphere.mesh_radius, index, true};
-      return {BlendDepth(view, model, sphere.center), index};
+      return {BlendDepth(view, model, sphere.center), index, false, key};
     }
+    // 45EE87 比较视图 Z。用变形后的中心估算时也不加包围盒的半径偏置。
+    if (batch.alpha_order.queue)
+      return {BlendDepth(view, model, box.center), index, false, key};
     return {BlendDepth(view, model, box.center, box.extent,
                        actor && batch.additive),
-            index, false, batch.alpha_order.Key()};
+            index, false, key};
   }
 
   /// 4DA804 先提交半径队列，4DA830 再提交普通队列。两类键值不能直接比较。

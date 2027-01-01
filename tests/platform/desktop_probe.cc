@@ -16,6 +16,7 @@
 #include "platform/window_input.h"
 #endif
 
+#include "pipeline/screenshot.h"
 #include "platform/native_window.h"
 
 namespace {
@@ -149,8 +150,9 @@ struct Readback final : bgfx::CallbackI {
                   bgfx::TextureFormat::Enum format, const void* data,
                   uint32_t size, bool flip) override {
     const int scale = verified == 1 ? 2 : 1;
+    const anydiva::pipeline_detail::ScreenshotLayout layout{width, height, pitch};
     if (width != 320u * scale || height != 180u * scale || !data ||
-        pitch < width * 4 || uint64_t(pitch) * height > size ||
+        !layout.Fits(size) ||
         (format != bgfx::TextureFormat::BGRA8 &&
          format != bgfx::TextureFormat::RGBA8))
       return;

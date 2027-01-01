@@ -146,6 +146,8 @@ void Physics::Impl::Read(const Rom& rom,
         auto& grid = sheets.emplace_back();
         auto [front, back] = grid.Read(r, block, uid, params);
         grid.source = source;
+        // 592CA1 按布片名将发型槽中的指定根改归外衣组。
+        grid.follow_group = groups.Bind(uid, grid.name, src.costume_slot).follow;
         grid.track_offset = cloth_channels;
         cloth_channels += int(grid.points.size()) - grid.width;
         cloth_points += grid.points.size();
@@ -238,6 +240,7 @@ void Physics::Impl::Resolve() {
   std::unordered_map<std::string, int> nodes, ends, by_name;
   std::vector<int> owner(scratch.size()), parents(chains.size(), -1);
   hair_roots.resize(chains.size());
+  child_chains.resize(chains.size());
   for (int i = 0; i < int(chains.size()); ++i) {
     auto& c = chains[i];
     std::string prefix = c.object + "/";
@@ -271,6 +274,7 @@ void Physics::Impl::Resolve() {
       // 591D20 按真实挂接关系标记上游。后续动作覆盖复制整条链，
       // 参数重新绑定不会改变父子关系，也不用每轮遍历所有下游骨。
       chains[parents[i]].has_children = true;
+      child_chains[parents[i]].push_back(i);
     }
     for (auto& node : c.nodes) {
       auto it = nodes.find(prefix + node.sibling_name);
@@ -318,7 +322,7 @@ void Physics::Impl::Resolve() {
   for (auto& c : chains) {
     LinkChain(c);
     objects[c.source].embedded_full |=
-        NeedsFullStages(c.settings.raw_collision, false, !c.links.empty(),
+        NeedsFullStages(c.settings.collision, false, !c.links.empty(),
                         c.settings.normal_refs > 0);
   }
   for (auto& c : chains)
@@ -388,7 +392,7 @@ Physics::Impl::Overrides Physics::Impl::ReadProfile(const std::string& key,
       // 196D0790 在绑定前汇总整件装备的外部记录 +90。衣料、身体与头发
       // 共用这一规则。点数失配回退的发链仍贡献开关，calc_type 取实际根。
       full |=
-          NeedsFullStages(copy.settings.raw_collision, true,
+          NeedsFullStages(copy.settings.collision, true,
                           !copy.links.empty(), copy.settings.normal_refs > 0);
       if (original.head && params.Number(original.external + ".node.length",
                                          -1) != original.nodes.size())

@@ -72,7 +72,7 @@ struct Show {
   ActorClock actor_clock;
   CaptureClock capture_clock;
   DscAlphaClock alpha_clock;
-  DofClock dof_clock;
+  PostProcessClock post_clock;
   int pose_steps{};    ///< 本次主视口实际提交的姿态步数，含补步。
   float pose_ratio{};  ///< 末次提交倍率，零表示定位或原样复用。
   EditCameraClock camera_clock;
@@ -131,7 +131,7 @@ struct Show {
   bool OpeningReady(double time) const;
   /// 切换后清除按键保持状态，避免暂停前的 HOLD 泄漏到后续判定。
   void Pause(bool value);
-  /// MV 复用当前阵容回到零秒，演奏从脚本零点开始新的判定。
+  /// MV 回到零秒。演奏从脚本开头或指定的练习起点开始新一局。
   void Retry();
   /// 离线回放与重试共用清分和定位逻辑。只复位，不启动播放或请求加载页。
   void ResetRound();
@@ -178,7 +178,11 @@ struct Show {
   /// 冻结演奏，提交本局纪录并准备升级反馈。仅在首次进入结算时调用。
   void SettleRhythm(Scores& scores);
   // 先读取脚本及首个演奏目标，负时间预滚确保最早出现的音符可见。
-  void LoadChart(const Rom& rom, ShowLoad* progress);
+  void LoadChart(const Rom& rom, ShowLoad* progress, Purpose purpose);
+  // 首次进入与重试共用判定配置。重试转移已有谱面，不重新解析脚本。
+  void BeginRound(RhythmChart chart, double practice_start);
+  // 新一局与重试使用同一音轨起点。备用分支的预读时刻不参与此计算。
+  double RoundStart() const;
   // 角色相关镜头与场景物件共用一次阵容解析，返回当前曲目的实际造型表。
   SlotNames LoadScene(const Rom& rom, ShowLoad* progress);
   // 解码音频后按实际时长确定资源起点（歌曲秒数）。视频、舞台与 AET 共用此时刻。

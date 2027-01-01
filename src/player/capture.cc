@@ -122,6 +122,8 @@ void FrameCapture::ReplayRhythm(Show& show, double time, double last_step) {
 
 double FrameCapture::Time(Show& show, bool starting) {
   if (!opts_.check) {
+    if (starting)
+      BreakInterval();
 #ifdef ANYDIVA_METAL_PRESENT
     if (starting && bgfx::getRendererType() == bgfx::RendererType::Metal) {
       using Mode = platform::MetalPresentTrace::Mode;
@@ -304,6 +306,13 @@ bool FrameCapture::Submit(Renderer& renderer, Show* show, int menu_pv,
       timer_ == Clock::time_point{}
           ? 0.
           : std::chrono::duration<double, std::milli>(end - timer_).count();
+  // 相邻两次都在实时播放 MV 才采样。暂停、拖动和离线抽帧保留原有 CSV 语义。
+  const bool playing_mv = show && !opts_.check && !show->game &&
+                          !show->finished && !show->dragging_time &&
+                          !show->audio->Paused();
+  if (previous_mv_frame_ && playing_mv)
+    show->playback.frame_rate.Push(float(elapsed));
+  previous_mv_frame_ = playing_mv;
   if (show)
     show->playback.Finish(time, float(elapsed), submission);
   if (opts_.frames)

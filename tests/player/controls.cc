@@ -1,9 +1,11 @@
+#include <cfloat>
 #include <cmath>
 #include <iostream>
 #include <memory>
 #include <utility>
 
 #include <imgui_impl_sdl2.h>
+#include <imgui_internal.h>
 
 #include "app/input.h"
 #include "app/preferences.h"
@@ -12,6 +14,7 @@
 #include "menu/library.h"
 #include "menu/settings_layout.h"
 #include "pipeline/pipeline.h"
+#include "player/capture.h"
 #include "player/checks.h"
 #include "player/show.h"
 #include "player/show_load.h"
@@ -190,7 +193,8 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
     show.LiveEvent(e, renderer, library);
   };
   {
-    Show show(std::move(*request), rom, opts, library.offset);
+    Options movie = opts;
+    Show show(std::move(*request), rom, movie, library.offset);
     key(show, SDLK_SPACE);
     require(!show.audio->Paused(), "MV resume");
     key(show, SDLK_SPACE);
@@ -259,6 +263,53 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
       renderer.end();
       require(!library.Casting(), "Close Live cast");
     }
+    // 在暂停的 MV 上模拟无播放栏的手机。触摸调试按钮不能同时触发画面继续播放。
+    movie.touch_scale = 2.f;
+    movie.check = false;
+    show.debug = show.controls = show.pipeline = false;
+    show.Pause(true);
+    FrameCapture capture(movie);
+    auto frame = [&] {
+      require(renderer.begin(), "No touch MV frame");
+      const double time = show.audio->Time();
+      show.Draw(renderer, scores, time);
+      capture.Submit(renderer, &show, id, time);
+    };
+    auto& io = ImGui::GetIO();
+    io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+    frame();
+    frame();
+    auto* entry = ImGui::FindWindowByName("###TouchDebug");
+    require(entry && entry->Active, "Missing touch debug button");
+    const auto point = entry->Rect().GetCenter();
+    io.AddMousePosEvent(point.x, point.y);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    require(show.debug && show.show_panels && show.audio->Paused(),
+            "Touch debug gesture missed or resumed playback");
+    io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    show.playback.show_dashboard = true;
+    show.playback.record = show.debug = false;
+    show.Pause(false);
+    frame();
+    auto& rate = show.playback.frame_rate;
+    require(rate.Fps() == 0, "Paused time counted as an MV frame");
+    frame();
+    const float fps = rate.Fps();
+    require(fps > 0, "No live FPS without CSV recording");
+    capture.BreakInterval();
+    frame();
+    show.Pause(true);
+    frame();
+    require(rate.Fps() == fps, "Lost drawable or pause changed FPS");
+    show.ResetRound();
+    require(show.playback.show_dashboard && rate.Fps() == 0,
+            "MV restart must keep the dashboard and clear old samples");
+    movie.check = opts.check;
     key(show, SDLK_ESCAPE);
     require(show.leave, "Exit MV");
   }

@@ -177,6 +177,149 @@ struct OsageFixture {
     Sample(30. - .002 * 60., 1.f);
     Check(!sim.runtime_step, "Large clock rewind kept runtime state");
   }
+
+  // 两列挂点、一行自由点。显式打开风系数，避免依赖某件装备的 SKP 参数。
+  solver::Grid& AddSheet() {
+    auto& sheet = physics.impl_->sheets.emplace_back();
+    sheet.width = 2;
+    sheet.drawn = {{-.1f, 1, 0}, {.1f, 1, 0}, {-.1f, .8f, 0}, {.1f, .8f, 0}};
+    sheet.anchors = {{{"left", 1, Identity()}}, {{"right", 1, Identity()}}};
+    sheet.settings.hinge_y = sheet.settings.hinge_z = solver::kPi;
+    sheet.settings.wind = 1.f;
+    sheet.Prepare("wind/");
+    return sheet;
+  }
+
+  // 角色风为零时发链应与无风一致。布片从初始化松弛阶段起始终取舞台风。
+  void WindChannels() {
+    auto& sim = *physics.impl_;
+    AddSheet();
+    sim.chains.front().settings.wind = 1.f;
+    struct Result {
+      float initial, cloth, hair;
+    };
+    const auto play = [&](float speed, float scale, float ratio) {
+      sim.Reset();
+      PhysicsFrame frame;
+      frame.wind = {0, 0, speed};
+      frame.wind_scale = scale;
+      physics.Sample(0., frame, {}, ratio);
+      const float initial = sim.current.grids.front().p.back().z;
+      frame.skin.clear();
+      physics.Sample(1. / 60., frame, {}, ratio);
+      return Result{initial, sim.current.grids.front().p.back().z,
+                    sim.current.particles.front().tip.z};
+    };
+    for (float ratio : {0.f, 1.f}) {
+      const auto calm = play(0.f, 1.f, ratio);
+      const auto muted = play(.6f, 0.f, ratio);
+      const auto full = play(.6f, 1.f, ratio);
+      Check(muted.initial == full.initial && full.initial > calm.initial &&
+                muted.cloth == full.cloth && full.cloth > calm.cloth,
+            "Actor WIND affected cloth settling or ordinary updates");
+      Check(muted.hair == calm.hair && full.hair > calm.hair,
+            "Actor WIND was not isolated from ordinary cloth updates");
+    }
+    // 跨过两个历史步，角色倍率和舞台风都应取当时的值。
+    play(.6f, 0.f, 0.f);
+    PhysicsFrame pose;
+    pose.wind = {0, 0, .2f};
+    physics.Sample(2. / 60., pose);
+    const auto expected = pose.skin;
+    sim.Reset();
+    pose.skin.clear();
+    physics.Sample(2. / 60., pose, [](double, PhysicsFrame& history) {
+      history.wind = {0, 0, .6f};
+      history.wind_scale = 0.f;
+      return true;
+    });
+    Check(pose.skin == expected, "Wind changed after seeking through two steps");
+  }
+
+  // 零步长只观察挂点补偿。两个通道独立，外衣倍率允许大于 1，其他槽保持广播值。
+  void ClothFollow() {
+    using Follow = OsageMotion::Follow;
+    auto& sim = *physics.impl_;
+    auto& sheet = AddSheet();
+    sim.follow_cues[0.] = {.25f, 1.5f};
+    sim.step_cues[0.] = 0.f;
+    const auto delta = [&](Follow::Group group) {
+      sheet.follow_group = group;
+      sim.Reset();
+      Sample(0., 1.f);
+      const float x = sim.current.grids.front().p.back().x;
+      Sample(1., 1.f, .08f);
+      return sim.current.grids.front().p.back().x - x;
+    };
+    Check(std::abs(delta(Follow::kHair) - .02f) < 1.e-6f &&
+              std::abs(delta(Follow::kOuter) - .12f) < 1.e-6f &&
+              delta(Follow::kOther) == 0,
+          "OSAGE_MV_CCL ignored the cloth's equipment group");
+  }
+
+  // 关节驱动的碰撞体在同一播放时刻也可能发生变化。检查实际用于接触的表，
+  // 不能用 Inspect 验证，因为它会从显示姿态重新生成一份调试几何。
+  void DisplayInputs() {
+    auto& sim = *physics.impl_;
+    sim.has_display_chains = true;
+    sim.body_joints.emplace("socket", Identity());
+    auto& first = sim.stages["first"];
+    auto& second = sim.stages["second"];
+    first.attached.bodies.push_back({1, "socket", {}, {}, {}, .1f, 1.f});
+    second.attached.bodies = first.attached.bodies;
+    sim.cues[0.] = &first;
+    sim.cues[2. / 60.] = &second;
+    auto draw = [&](double frame, float x, float ratio, solver::Stage& expected,
+                    const Physics::History& history = {}) {
+      PhysicsPose skin, joints{{"socket", Translate({x, 0, 0})}};
+      physics.Sample(frame / 60., skin, Identity(), {}, history, &joints, {},
+                     ratio);
+      Check(sim.stage == &expected && expected.attached.shapes.size() == 1 &&
+                expected.attached.shapes.front().a.x == x,
+            "Stale display collision pose");
+    };
+    draw(1, 3, 1, first);
+    const auto prior = sim.current.particles.front().tip;
+    draw(1, 4, 1, first);
+    Check(Length2(sim.current.particles.front().tip - prior) == 0,
+          "Same-time redraw advanced a particle");
+    draw(3, 5, 2, second);
+    const auto history = [](double, PhysicsFrame& pose) {
+      pose.joints["socket"] = Translate({9, 0, 0});
+      return true;
+    };
+    draw(.5, 6, 0, first, history);
+    // 第 2 步已切场，显示的第 1.5 帧仍属旧舞台。整步重绘随后应重新选择第 2 步。
+    draw(1.5, 7, 0, first, history);
+    Check(sim.current.tick == 2, "Missing right-hand physics step");
+    draw(2, 8, 0, second, history);
+  }
+
+  // PV241 的 0x4F 在动作第 481 帧启用 0 号碰撞组，第 686 帧撤销。
+  // 同一显示时刻换动作帧时应立即切换，不得把显示选择带到下一次积分。
+  void DisplayCollisionKey(const Rom& rom) {
+    auto& sim = *physics.impl_;
+    auto& base = sim.stages["base"];
+    auto& special = sim.stages["special"];
+    sim.cues[0.] = &base;
+    sim.motion_stages[0] = &special;
+    auto& preset = sim.presets["motion"];
+    preset.motion = OsageMotion::Load(rom, "PV241", 5133);
+    preset.tracks.resize(sim.objects.size());
+    preset.ready = true;
+    Sample(1, 1);
+    const auto redraw = [&](double frame, solver::Stage& expected) {
+      const MotionLayer layer{"motion", frame, 1, 700, 5133, "PV241"};
+      PhysicsPose skin;
+      physics.Sample(1. / 60., skin, Identity(), {}, {}, nullptr, {&layer, 1});
+      Check(sim.stage == &expected, "Stale MOTHEAD display collision stage");
+    };
+    redraw(481, special);
+    redraw(686, base);
+    redraw(481, special);
+    Sample(2, 1);
+    Check(sim.stage == &base, "Display collision override escaped into Tick");
+  }
 };
 
 namespace {
@@ -482,6 +625,9 @@ void CheckCloth(const Rom& rom) {
   layers.front().frame = 4.5;
   Check(sample(12.5, 2.5f, true) == reference,
         "Recorded pose changed after live cloth");
+  sample(12.5, 0, false);
+  Check(sample(12.5, 0, true) == reference,
+        "Same-time redraw did not restore recorded tracks");
 }
 
 // CLS 必须使用实际墙钟倍率。用同一 PV 的 60 Hz 和 120 Hz 连续采样，
@@ -528,8 +674,12 @@ int main(int argc, char** argv) {
     OsageFixture{}.StepEvents();
     OsageFixture{}.Checkpoints();
     OsageFixture{}.ClockJitter();
+    OsageFixture{}.WindChannels();
+    OsageFixture{}.ClothFollow();
+    OsageFixture{}.DisplayInputs();
     if (argc > 1) {
       const auto rom = anydiva::Rom::Open(argv[1]);
+      OsageFixture{}.DisplayCollisionKey(rom);
       CheckActor(rom);
       CheckDisplayAdjustment(rom);
       for (bool stress : {false, true}) {

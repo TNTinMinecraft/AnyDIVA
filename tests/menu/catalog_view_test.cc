@@ -4,6 +4,7 @@
 #include <string>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "menu/catalog_table.h"
 #include "menu/library.h"
@@ -37,7 +38,24 @@ void Require(bool pass, const char* message) {
     throw std::runtime_error(message);
 }
 
-void TestCatalog() {
+void CheckFullscreen(bool compact = false) {
+  const auto* window = ImGui::FindWindowByName("AnyDIVA - 曲库");
+  const auto* viewport = ImGui::GetMainViewport();
+  constexpr auto locked = ImGuiWindowFlags_NoDecoration |
+                          ImGuiWindowFlags_NoMove |
+                          ImGuiWindowFlags_NoSavedSettings;
+  Require(window && window->Active && !window->Collapsed &&
+              (window->Flags & locked) == locked &&
+              window->Pos.x == viewport->Pos.x &&
+              window->Pos.y == viewport->Pos.y &&
+              window->Size.x == viewport->Size.x &&
+              window->Size.y == viewport->Size.y &&
+              window->WindowRounding == 0 && window->WindowBorderSize == 0,
+          "catalog must fill the main viewport without decorations");
+  Require((window->MenuBarHeight == 0) == compact, "unexpected menu bar");
+}
+
+void TestCatalog(bool mobile) {
   anydiva::Rom rom;
   rom.root = "DIVA";
   for (int i = 1; i <= 100; ++i) {
@@ -62,16 +80,31 @@ void TestCatalog() {
   anydiva::Options options;
   options.menu = "imgui";
   options.check = true;
-  options.touch_scale = 2.625f;
+  options.touch_scale = mobile ? 2.625f : 0.f;
   options.pick_directory = [&] { picked = true; };
   anydiva::Scores scores({});
   anydiva::Library library(rom, options, scores);
   anydiva::player::MenuProbe probe{library};
 
   auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  if (!mobile) {
+    io.DisplaySize = {1280, 720};
+    io.DisplayFramebufferScale = {2, 2};
+    ImGui::GetStyle().WindowRounding = 8.f;
+    Require(io.Fonts->Build(), "desktop font");
+    probe.Frame();
+    CheckFullscreen();
+    Require(ImGui::GetStyle().WindowRounding == 8.f,
+            "catalog style leaked into other windows");
+    io.DisplaySize = {920, 560};
+    probe.Grid(true);
+    probe.Frame();
+    CheckFullscreen();
+    return;
+  }
   ImGui::GetStyle().ScaleAllSizes(options.touch_scale);
   io.DisplaySize = {2319, 1080};
-  io.IniFilename = nullptr;
   io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
   ImFontConfig font;
   font.SizePixels = 44;
@@ -98,6 +131,7 @@ void TestCatalog() {
 
   probe.Frame();
   probe.Frame();
+  CheckFullscreen();
   Require(probe.Loaded(1) && probe.Loaded(2) && !probe.Loaded(20),
           "load only visible thumbnails");
   auto details = []() -> ImGuiWindow* {
@@ -116,17 +150,30 @@ void TestCatalog() {
   probe.Grid(false);
   probe.Frame();
 
-  tap(241, 450);
+  // 用表格与菜单栏的实际位置定位触点，不依赖标题栏或像素密度。
+  const auto* window = ImGui::FindWindowByName("AnyDIVA - 曲库");
+  const auto* sidebar = details();
+  Require(sidebar, "sidebar missing after switching back to list");
+  const float menu_y = window->MenuBarRect().GetCenter().y;
+  const float search_y = window->MenuBarRect().Max.y + window->WindowPadding.y +
+                         ImGui::GetFrameHeight() / 2;
+  const float header =
+      ImGui::GetTextLineHeight() + 2 * ImGui::GetStyle().CellPadding.y;
+  const float header_y = sidebar->Pos.y + header / 2;
+  const anydiva::catalog::SongTable list(sidebar->Pos.x, sidebar->Size.y,
+                                        options.touch_scale, false);
+  const float first_y = sidebar->Pos.y + header + list.row / 2;
+  tap(241, first_y + list.row);
   Require(probe.Selected() == 2 && !library.Take(), "tap to select");
-  tap(241, 450);
+  tap(241, first_y + list.row);
   auto request = library.Take();
   Require(request && request->song.id == 2 &&
               request->mode == anydiva::Mode::kMovie,
           "double tap to play MV");
   library.ResumeMenu();
 
-  tap(42, 90);
-  tap(92, 151);
+  tap(42, menu_y);
+  tap(92, search_y);
   Require(picked, "file menu directory picker");
 
   library.Key(SDLK_o, false);
@@ -149,13 +196,13 @@ void TestCatalog() {
   probe.Frame();
   Require(!ImGui::GetTopMostPopupModal(), "close settings");
 
-  tap(310, 340);
+  tap(310, first_y);
   Require(probe.Selected() == 1, "first song");
 
   // 双击的第二次按下后开始拖动，不能选中或启动歌曲。
-  touch(310, 340);
+  touch(310, first_y);
   for (int i = 1; i <= 6; ++i) {
-    io.AddMousePosEvent(310, 340 - 40 * i);
+    io.AddMousePosEvent(310, first_y - 40 * i);
     probe.Frame();
     Require(!library.Take(), "opened song while scrolling");
   }
@@ -163,19 +210,20 @@ void TestCatalog() {
   for (int i = 0; i < 90; ++i)
     probe.Frame();
   Require(probe.Selected() == 1 && !library.Take(), "swipe activated a row");
-  tap(310, 340);
+  tap(310, first_y);
   Require(probe.Selected() > 4, "swipe did not scroll");
 
-  tap(80, 240);
+  tap(80, header_y);
   Require(probe.First() == 100, "descending header sort");
-  tap(80, 240);
+  tap(80, header_y);
   Require(probe.First() == 1, "ascending header sort");
 
-  tap(150, 167);
+  tap(150, search_y);
   io.DisplaySize = {2319, 357};
   io.AddInputCharactersUTF8("PV077");
   probe.Frame();
   probe.Frame();
+  CheckFullscreen(true);
   Require(probe.Selected() == 77 && probe.Loaded(77),
           "landscape keyboard search");
   Require(!details(), "keyboard obscured search results");
@@ -184,6 +232,7 @@ void TestCatalog() {
   io.DisplaySize = {2319, 1080};
   probe.Frame();
   probe.Frame();
+  CheckFullscreen();
   Require(details(), "sidebar missing after keyboard dismissal");
   ImGui::NewFrame();
   ImGui::SetNextWindowSize(io.DisplaySize);
@@ -205,13 +254,15 @@ void TestCatalog() {
 }  // namespace
 
 int main() {
-  ImGui::CreateContext();
-  try {
-    TestCatalog();
-  } catch (const std::exception& e) {
-    std::cerr << e.what() << '\n';
+  for (bool mobile : {false, true}) {
+    ImGui::CreateContext();
+    try {
+      TestCatalog(mobile);
+    } catch (const std::exception& e) {
+      std::cerr << e.what() << '\n';
+      ImGui::DestroyContext();
+      return 1;
+    }
     ImGui::DestroyContext();
-    return 1;
   }
-  ImGui::DestroyContext();
 }

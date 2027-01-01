@@ -25,6 +25,7 @@ void RomMenu::State::GoToPage(Page target) {
   bool returning = page_ == Page::kStart && target == Page::kSongs;
   bool reopening = target == Page::kStart && window_closing_ >= 0;
   bool from_title = page_ == Page::kTitle;
+  const bool from_subpage = page_ == Page::kOptions || page_ == Page::kCustom;
   page_ = target;
   page_opened_ = selection_moved_ = Now();
   scroll_direction_ = 0;
@@ -41,6 +42,17 @@ void RomMenu::State::GoToPage(Page target) {
     vocal_tracks_.clear();
     success_chart_ = nullptr;
     has_success_ = false;
+    has_video_ = library_.CanChangeVideo();
+    // 从设置或选人返回仍在编辑同一首歌。退回选曲后再打开才重读已确认的登记。
+    if (registering_ && library_.song_ && !from_subpage) {
+      registration_ = library_.Selection(Mode::kMovie, true);
+      if (SettingAt(3) == Setting::kDifficulty)
+        registration_.level = registration_.level == 2 ? 2 : 1;
+      else
+        registration_.level = library_.level_;
+      if (!has_video_)
+        registration_.alternate = false;
+    }
   }
   if (target == Page::kOptions)
     OpenOptions();
@@ -215,6 +227,9 @@ void RomMenu::State::RegisterSong() {
   int index = int(found - library_.queue_.begin());
   if (append)
     library_.ToggleQueue();
+  if (!SettingEnabled(Setting::kSuccess))
+    registration_.branch = 1;
+  library_.registrations_[library_.song_->id] = registration_;
   GoToPage(Page::kPlaylist);
   queue_index_ = index;
   ShowHint(append ? "已加入播放列表" : "该歌曲已在播放列表中");
@@ -278,9 +293,7 @@ void RomMenu::State::Accept() {
       RegisterSong();
       return;
     }
-    library_.Launch(play_mode_ == 1   ? Mode::kMovie
-                    : play_mode_ == 2 ? Mode::kPractice
-                                      : Mode::kRhythm);
+    library_.Launch(StartMode());
     if (library_.result_)
       GoToPage(Page::kSongs);
   } else if (page_ == Page::kGalleryTop) {
@@ -375,33 +388,51 @@ std::string RomMenu::State::SelectVocal(int direction) {
   return rows[n].second;
 }
 
-// 录屏 4.5 s 与 230 s 的三个定位层相同，模式切换后标签、操作和禁用条件同时改变。
-// 练习和登记没有同帧证据，保留可调难度及原有音轨入口。
+Mode RomMenu::State::StartMode() const {
+  return play_mode_ == 1   ? Mode::kMovie
+         : play_mode_ == 2 ? Mode::kPractice
+                           : Mode::kRhythm;
+}
+
+// 6F802F、6F812F、6F81E5、6F82C0 的三行顺序。演奏第三行优先显示
+// 更换 PV，练习固定为歌者。登记仅在没有替代场景的 401–405 上切换谱面。
 RomMenu::State::Setting RomMenu::State::SettingAt(int row) const {
   if (row == 0)
     return Setting::kMode;
-  if (!registering_ && play_mode_ == 1) {
-    constexpr Setting kMovie[] = {Setting::kSuccess, Setting::kVocal,
-                                  Setting::kVideo};
-    return kMovie[row - 1];
+  if (registering_ || StartMode() == Mode::kMovie) {
+    if (row == 1)
+      return Setting::kSuccess;
+    if (row == 2)
+      return Setting::kVocal;
+    const int pv = library_.song_ ? library_.song_->id : 0;
+    if (registering_ && pv >= 401 && pv <= 405 && !has_video_)
+      return Setting::kDifficulty;
+    return Setting::kVideo;
   }
   if (row == 1)
-    return !registering_ && play_mode_ == 0 ? Setting::kNoFail
-                                            : Setting::kDifficulty;
-  return row == 2 ? Setting::kModifier : Setting::kVocal;
+    return StartMode() == Mode::kRhythm ? Setting::kNoFail
+                                        : Setting::kPracticeStart;
+  if (row == 2)
+    return Setting::kModifier;
+  return StartMode() == Mode::kRhythm && has_video_ ? Setting::kVideo
+                                                   : Setting::kVocal;
 }
 
 // 按当前谱面的实际 DSC 选择分支开关。读取失败仍能退出弹窗或切换模式，
 // 播放提交时由统一检查返回资源错误。替代音轨不等于另一首 PV。
 bool RomMenu::State::SettingEnabled(Setting item) {
+  if (item == Setting::kDifficulty)
+    return catalog::FindChart(library_.song_, 1) &&
+           catalog::FindChart(library_.song_, 2);
   if (item == Setting::kVideo)
-    return library_.CanChangeVideo();
+    return has_video_;
   if (item == Setting::kVocal)
     return VocalTracks().size() > 1;
   if (item != Setting::kSuccess)
     return true;
 
-  const auto* chart = catalog::FindChart(library_.song_, library_.level_);
+  const auto* chart = catalog::FindChart(
+      library_.song_, registering_ ? registration_.level : library_.level_);
   if (!chart)
     return false;
   if (chart != success_chart_) {
@@ -429,7 +460,7 @@ void RomMenu::State::MoveSettingFocus(int step) {
 }
 
 // 键盘、手柄与鼠标走同一分派。MV 成功效果是播放请求的固定分支，
-// 保留普通演奏独立的自动判定偏好。难度键已有自身音效，不能再播放一次。
+// 保留普通演奏独立的自动判定偏好。登记只更改即将写入歌单的版本。
 void RomMenu::State::ChangeSetting(int id, int step) {
   const auto item = SettingAt(id);
   if (!SettingEnabled(item))
@@ -449,18 +480,35 @@ void RomMenu::State::ChangeSetting(int id, int step) {
       modifier = (modifier + step + 4) % 4;
       break;
     }
+    case Setting::kPracticeStart: {
+      // 6F8AF4 以整秒调整并给结尾留 30 秒。单步回绕，快速调整停在边界。
+      int& start = library_.practice_start_;
+      const double last = library_.PracticeLimit();
+      const double next = double(start) + step;
+      if (step == 1 && next > last)
+        start = 0;
+      else if (step == -1 && next < 0)
+        start = int(last);
+      else
+        start = int(std::clamp(next, 0., last));
+      break;
+    }
     case Setting::kDifficulty:
-      library_.ChangeLevel(step);
-      return;
+      registration_.level = registration_.level == 2 ? 1 : 2;
+      break;
     case Setting::kVocal:
       SelectVocal(step);
       break;
-    case Setting::kSuccess:
-      library_.branch_ = library_.branch_ == 2 ? 1 : 2;
+    case Setting::kSuccess: {
+      int& branch = registering_ ? registration_.branch : library_.branch_;
+      branch = branch == 2 ? 1 : 2;
       break;
+    }
     case Setting::kVideo:
-      library_.ToggleVideo();
-      return;
+      if (!registering_)
+        return library_.ToggleVideo(StartMode() == Mode::kRhythm);
+      registration_.alternate = !registration_.alternate;
+      break;
   }
   library_.MenuOperation("se_ft_music_selector_set_change_01");
 }
@@ -570,6 +618,7 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
                            n - 1);
       follow_queue_ = true;
     } else if (key == SDLK_DELETE || key == SDLK_a) {
+      library_.registrations_.erase(library_.queue_[queue_index_]);
       library_.queue_.erase(library_.queue_.begin() + queue_index_);
       queue_index_ = std::clamp(queue_index_, 0, std::max(0, n - 2));
       library_.queue_position_ = 0;
@@ -581,6 +630,9 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
       MoveSettingFocus(d);
     else if (d)
       ChangeSetting(setting_focus_, d);
+    else if ((key == SDLK_PAGEUP || key == SDLK_PAGEDOWN) &&
+             SettingAt(setting_focus_) == Setting::kPracticeStart)
+      ChangeSetting(setting_focus_, key == SDLK_PAGEUP ? -10 : 10);
     else if ((key == SDLK_g || key == SDLK_v || key == SDLK_t) &&
              !registering_) {
       setting_focus_ = 0;

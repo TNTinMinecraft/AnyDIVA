@@ -40,6 +40,7 @@ class Session {
   player::LibraryHost catalog_;
   player::FrameCapture captures_;
   player::PlaybackPacer pacer_;
+  bool mv_dashboard_{};  // 同一次会话切歌时延续开关，每首歌独立统计。
   std::unique_ptr<Show> show_;
   player::BranchSwitch branch_;
 
@@ -169,6 +170,7 @@ class Session {
       }
       if (!renderer_.begin()) {
         pacer_.Reset();
+        captures_.BreakInterval();
         if (opts_.Tracing() && show_)
           throw std::runtime_error("Live trace lost drawable window");
         SDL_Delay(50);
@@ -423,8 +425,12 @@ class Session {
 
   // 单曲校准只属于当前 PV。观看 MV 不应覆盖演奏辅助与单曲值。
   void KeepPlaybackSettings() {
-    catalog_->menu.ApplyPlayback(show_->toon, show_->timeline.branch,
-                                 show_->offset);
+    if (!show_->game)
+      mv_dashboard_ = show_->playback.show_dashboard;
+    const auto branch = show_->request.playlist
+                            ? std::nullopt
+                            : std::optional{show_->timeline.branch};
+    catalog_->menu.ApplyPlayback(show_->toon, branch, show_->offset);
     if (show_->game && show_->hud)
       catalog_->menu.ApplyRhythm(show_->request.song.id,
                                  show_->hud->song_offset, show_->hud->assist);
@@ -507,8 +513,12 @@ class Session {
   // 所有可见资源交给 PreparedShow 后，冻结时钟，等待 Renderer::begin 成功。
   void FinishLoad() {
     try {
-      if (loading_.valid())
+      if (loading_.valid()) {
         uploading_ = loading_.get();
+        // 新曲继承上次离场的开关。重播复用当前 Show，保留本曲刚修改的值。
+        if (!uploading_->show->game)
+          uploading_->show->playback.show_dashboard = mv_dashboard_;
+      }
       if (load_info_->cancelled)
         throw LoadCancelled{};
       if (load_info_->phase >= ShowLoad::kFirstFrame)
@@ -577,7 +587,7 @@ class Session {
         // 临时换人后旧分支可能已经失效，此时从原始资源重新装配。
         Request request = show_->request;
         request.branch = 1;
-        request.start = 0.;
+        request.start = show_->game->PracticeStart();
         request.toon = show_->toon;
         KeepPlaybackSettings();
         branch_.Reset();

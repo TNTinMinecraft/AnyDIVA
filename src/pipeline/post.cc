@@ -102,7 +102,8 @@ View Pipeline::Impl::ApplySurfaceEffects() {
     soft.Bind(2, blurred, kClampUv | BGFX_SAMPLER_POINT);
     focus.Set(opt.dof == 1 ? V{opt.focus, .6f, 1.5f, 1}
                            : V{params.dof_distance, params.dof_range,
-                               params.dof_fuzz, params.dof_ratio});
+                               std::max(params.dof_fuzz, .01f),
+                               params.dof_ratio});
     Quad(id, surface, target[input].tex, {1.f / w, 1.f / h, op, opt.ink});
   };
   if (dof) {
@@ -140,10 +141,12 @@ void Pipeline::Impl::ReduceBrightness(View current, int bw, int bh) {
   const float step = .75f * plan.pitch;
   Image(kSmall, "Reduce bright", kBright, bw / 2, bh / 2, 0, step, step);
   Image(kMedium, "Reduce medium", kSmall, bw / 4, bh / 4, 0, step, step);
-  Image(kWide, "Reduce wide", kMedium, bw / 8, bh / 8, 0, step, step);
+  // MM 的测光输入已经是 kMedium。只有 FT 或辉光还需要下一层。
+  if (!toon || bloom_active)
+    Image(kWide, "Reduce wide", kMedium, bw / 8, bh / 8, 0, step, step);
 }
 
-void Pipeline::Impl::UpdateExposure(double time) {
+void Pipeline::Impl::PrepareBrightness(View current, int bw, int bh, double time) {
   const ExposureView camera{camera_cue,
                             {eye_position[0], eye_position[1], eye_position[2]},
                             interest,
@@ -152,9 +155,15 @@ void Pipeline::Impl::UpdateExposure(double time) {
   if (photo_slot < 0 && meter_times &&
       meter_times->size() >= kStampBase * kStampBase)
     exposure_history.valid = false;
-  const auto visibility = AdvanceFaceProbes(time);
-  const auto action =
-      exposure_history.Schedule(time, camera, opt.meter_hz, params.meter_event);
+  // 遮挡查询独立轮转。先排定本拍是否写曝光历史，再按两个读端的需求生成缩图。
+  const auto visibility = measure ? AdvanceFaceProbes(time) : white;
+  const auto action = measure ? exposure_history.Schedule(
+                                    time, camera, opt.meter_hz, params.meter_event)
+                              : ExposureHistory::Action::kHold;
+  if (bloom_active || action != ExposureHistory::Action::kHold)
+    ReduceBrightness(current, bw, bh);
+  if (!measure)
+    return;
   if (action != ExposureHistory::Action::kHold) {
     // 49D24F 清除硬切当帧的脸点，随后以全局测光重填历史行。
     // 49D750 单独触发的 ADP 整行重测保留脸点。两者都继续轮转异步查询。
@@ -194,7 +203,15 @@ void Pipeline::Impl::UpdateExposure(double time) {
           restart ? -2.f
           : seed  ? -1.f
                   : 0.f});
+  } else if (averaged_history == history) {
+    // 暂停或限频时历史纹理未变。保留预览和读回，当前帧无需提交均值绘制。
+    target[kMeter].name = "Exposure average";
+    return;
   }
+  AverageExposure();
+}
+
+void Pipeline::Impl::AverageExposure() {
   const bool r32 = bgfx::getCaps()->formats[Format::R32F] &
                    BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER;
   Prepare(kMeter, "Exposure average", 2, 2, false,
@@ -202,6 +219,7 @@ void Pipeline::Impl::UpdateExposure(double time) {
   aux.Bind(1, white);
   face_visibility.Bind(2, white);
   Quad(kMeter, expose, target[history].tex, {0, 0, 2, 0});
+  averaged_history = history;
 }
 
 void Pipeline::Impl::BuildBloom(int bw, int bh) {
@@ -252,7 +270,7 @@ void Pipeline::Impl::ToneMap(View current) {
   tone_options.Set({float(video || sprite),
                     float(flip && !(sprite && sprite_framebuffer)),
                     params.pse_exposure_scale / 16.f, float(sprite)});
-  glow.Bind(1, opt.bloom ? target[kBloomComposite].tex : black.Get(),
+  glow.Bind(1, bloom_active ? target[kBloomComposite].tex : black.Get(),
             kBlackBorder);
   meter.Bind(2, measure ? target[kMeter].tex : white,
              kClampUv | BGFX_SAMPLER_POINT);
@@ -272,7 +290,8 @@ void Pipeline::Impl::Present(double time, const StageScene* stage) {
     auto smooth = [&](View id, const char* name, View src, TextureId weights,
                       float op) {
       Prepare(id, name, w, h, false, Format::RGBA8);
-      aux.Bind(1, weights);
+      // MLAA 的相邻边权不能混合。FXAA 只从主颜色读取。
+      aux.Bind(1, weights, kClampUv | BGFX_SAMPLER_POINT);
       // MLAA 把共享边的权重存到有方向的相邻像素。将 +Y 统一为屏幕向下，FXAA 沿用纹理坐标。
       const float pixel_y = (flip && op < 2.5f ? -1.f : 1.f) / h;
       Quad(id, aa, target[src].tex, {1.f / w, pixel_y, op, 0});
@@ -325,12 +344,12 @@ void Pipeline::Impl::Finish(double time, const StageScene* stage) {
   const View current = ApplySurfaceEffects();
   const int width = toon ? 128 : 256;
   const int height = width * 9 / 16;
-  if (measure || opt.bloom)
-    ReduceBrightness(current, width, height);
-  if (measure)
-    UpdateExposure(time);
+  bloom_active =
+      NeedsBloom(opt.bloom, inspecting, opt.glow, params.bloom_intensity);
+  if (measure || bloom_active)
+    PrepareBrightness(current, width, height, time);
   exposure_history.valid = measure;
-  if (opt.bloom)
+  if (bloom_active)
     BuildBloom(width, height);
   ToneMap(current);
   Present(time, stage);

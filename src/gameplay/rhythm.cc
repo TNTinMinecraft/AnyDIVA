@@ -199,24 +199,32 @@ RhythmChart RhythmChart::Read(const DscScript& script, int branch,
   TargetResolver resolver;
   int flags = 0, last_slots = 0, older_slots = 0;
   float active_flight = 1.f, group_flight = 1.f;
-  Ns fixed_ns = 0, bar_ns = 0, last_ns = 0, older_ns = 0;
+  Ns last_ns = 0, older_ns = 0;
+  struct Flight {
+    Ns ns = -1;
+    bool from_bar = false;
+  };
+  Flight current, previous;
   auto& groups = result.groups;
 
   // 下一个 TIME 才封组，即便时间戳相同也要分组。最后一个 TARGET 之后仍可修改飞行时长。
   auto flush = [&] {
     if (pending.empty())
       return;
-    Ns flight = fixed_ns > 0 ? fixed_ns : bar_ns;
-    if (flight <= 0)
+    // 255175、245E65：28 和 58 共用时长。写零时到达仍取前组历史，
+    // 但本组区间判断及之后的组已经使用零。未写入则沿用上组设置。
+    const Flight flight = current.ns == 0 && previous.ns > 0 ? previous : current;
+    previous = current;
+    if (flight.ns < 0)
       throw std::runtime_error(script.name + " group " +
                                std::to_string(groups.size() + 1) +
                                " lacks a flight time");
     // 245CBB 将预扫时钟清零。首个 TIME 之前的 TARGET 先封组，再写入新时刻。
     const Ns spawn = relative(tick.value_or(0));
     resolver.Resolve(pending);
-    if (spawn > std::numeric_limits<Ns>::max() - flight)
+    if (spawn > std::numeric_limits<Ns>::max() - flight.ns)
       throw std::runtime_error(script.name + ": invalid target time");
-    const Ns hit = spawn + flight;
+    const Ns hit = spawn + flight.ns;
     int slots = 0;
     for (std::size_t i = 0; i < pending.size(); ++i)
       if (pending[i].Chain())
@@ -235,7 +243,8 @@ RhythmChart RhythmChart::Read(const DscScript& script, int branch,
     result.targets += static_cast<int>(pending.size());
     auto& g = groups.emplace_back(RhythmGroup{
         spawn / 1e9, hit / 1e9, std::move(pending), head, continuation, false,
-        false, flags, fixed_ns == 0, group_flight});
+        false, flags, flight.from_bar, group_flight});
+    g.bonus_at_spawn = current.ns == 0 && flight.ns > 0;
     result.longest_flight =
         std::max(result.longest_flight, g.hit - g.spawn + .000001);
     older_slots = last_slots;
@@ -290,14 +299,15 @@ RhythmChart RhythmChart::Read(const DscScript& script, int branch,
         const Ns beats = Ns(a[1]) + 1;
         if (beat > 0 && beats > std::numeric_limits<Ns>::max() / beat)
           throw std::runtime_error(script.name + ": invalid BAR_TIME_SET");
-        bar_ns = beats > 0 ? beat * beats : 0;
-        if (bar_ns > 0)
+        if (beat > 0 && beats > 0) {
+          current = {beat * beats, true};
           active_flight = (60.f / a[0]) * static_cast<float>(beats);
+        }
         break;
       }
       case 58:
         if (a[0] >= 0) {
-          fixed_ns = Ns(a[0]) * 1000000;
+          current = {Ns(a[0]) * 1000000, false};
           active_flight = a[0] * .001f;
         }
         break;
@@ -317,10 +327,15 @@ RhythmChart RhythmChart::Read(const DscScript& script, int branch,
       mode != 2 && mode != 3 && mode != 4 && mode != 6 && mode != 8;
   int previous_window = 0;
   for (auto& g : groups) {
-    while (interval != intervals.end() && g.hit > interval->second / 1e9)
-      ++interval;
-    if (interval != intervals.end() && g.hit >= interval->first / 1e9)
-      g.bonus_window = static_cast<int>(interval - intervals.begin()) + 1;
+    // 命中排序只保证常规组的区间时钟递增。58(0) 的特例单独查找，保留原游标。
+    const double time = g.bonus_at_spawn ? g.spawn : g.hit;
+    auto it = g.bonus_at_spawn ? intervals.begin() : interval;
+    while (it != intervals.end() && time > it->second / 1e9)
+      ++it;
+    if (!g.bonus_at_spawn)
+      interval = it;
+    if (it != intervals.end() && time >= it->first / 1e9)
+      g.bonus_window = static_cast<int>(it - intervals.begin()) + 1;
     g.bonus = enabled && g.bonus_window != 0;
     g.begins_bonus = g.bonus && previous_window != g.bonus_window;
     previous_window = g.bonus_window;
@@ -329,13 +344,32 @@ RhythmChart RhythmChart::Read(const DscScript& script, int branch,
 }
 
 RhythmGame::RhythmGame(RhythmChart source, int level, bool on_practice,
-                       bool insurance)
+                       bool insurance, double practice_start)
     : chart(std::move(source)),
       no_fail(on_practice || insurance),
       practice(on_practice),
+      practice_start_(on_practice && practice_start > 0. ? practice_start : 0.),
       difficulty_(std::clamp(level, 0, 3)) {
+  // 24F274、24F381 按 TIME 截止。已出现但还在飞行的组同样跳过，边界本身保留。
+  // 先按单精度截断脚本 tick，再减去 MUSIC_PLAY，避免同刻的浮点相减误差。
+  if (practice_start_ > 0.) {
+    const double tick = std::trunc(float(practice_start_) * 100000.f);
+    const double cut = (tick - std::round(chart.music_start * 1e5)) / 1e5;
+    const auto prior = [cut](const RhythmGroup& g) { return g.spawn < cut; };
+    auto& groups = chart.groups;
+    auto first = std::find_if_not(groups.begin(), groups.end(), prior);
+    // 模组的飞行时长变化可能让命中排序跨过起点。只在这种情况下整理剩余组。
+    if (std::any_of(first, groups.end(), prior))
+      first = std::stable_partition(first, groups.end(), prior);
+    // 105216A9..B6 可禁止链滑续点入队。这里只处理定位已越过链头的纯续点，
+    // 保留同刻起链、混合组及之后的完整链。跳过的点不计入本局参考分。
+    if (first != groups.begin())
+      while (first != groups.end() && first->PureContinuation())
+        ++first;
+    next = first - groups.begin();
+  }
   int section = 0;
-  for (std::size_t i = 0; i < chart.groups.size(); ++i) {
+  for (std::size_t i = next; i < chart.groups.size(); ++i) {
     const auto& group = chart.groups[i];
     if (group.notes.size() > 4)
       throw std::invalid_argument("More than four targets in a rhythm group");
@@ -671,9 +705,9 @@ void RhythmGame::RecordChord(const RhythmGroup& group, int match, int code,
                error);
 }
 
-// 双滑可能先判谱面中的第二项。同档仍由谱面第一项决定早晚提示。
+// 26C8BC 按谱面顺序保留首个最差档。双滑可逆序命中，只有同档时才比较位置。
 void RhythmGame::RecordMember(std::size_t slot, int code, double error) {
-  if (code > worst_ || slot < worst_slot_) {
+  if (code > worst_ || (code == worst_ && slot < worst_slot_)) {
     worst_ = code;
     worst_slot_ = slot;
     worst_error_ = error;

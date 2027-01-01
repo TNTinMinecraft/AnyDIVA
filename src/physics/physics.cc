@@ -179,8 +179,8 @@ void Physics::Impl::SelectBoundContacts(double frame) {
 }
 
 // 仅播放路径按歌曲时间取场次。预演有独立的候选舞台，未配置碰撞时允许空指针。
-Stage* Physics::Impl::BaseStage() const {
-  auto it = cues.upper_bound(ClockSeconds());
+Stage* Physics::Impl::BaseStage(double seconds) const {
+  auto it = cues.upper_bound(seconds);
   return it == cues.begin() ? nullptr : std::prev(it)->second;
 }
 
@@ -250,9 +250,8 @@ void Physics::Impl::IntegrateSheets(const Frame& input, bool initial,
       continue;
     }
     const auto& force = current.external.gravity_override.current;
-    // CLS 的组别入口尚未闭合，只传入本动作对所有部件的跟随广播。
-    // DSC 71 的发束和外衣两路值不直接套给每张布片。
-    const float follow = current.follow.values[OsageMotion::Follow::kOther];
+    // 597450 按布片所属组写入跟随值。仅 OSG 另有资源 move_cancel 覆盖。
+    const float follow = current.follow.values[sheets[i].follow_group];
     sheets[i].Step(current.grids[i], input, initial, resumed, stage,
                    cloth_scale, force.active ? force.force : -kUp * kGravity,
                    follow);
@@ -266,7 +265,7 @@ float Physics::Impl::StepScale(const Frame& input) const {
   const bool scripted = end != step_cues.begin();
   const float fallback = scripted ? std::prev(end)->second : 1.f;
   if (!active || input.layers.empty())
-    return fallback;
+    return fallback >= 0 && std::isfinite(fallback) ? fallback : 1.f;
   const auto& layer = input.layers.front();
   // DSC 以十万分之一秒量化。帧号对齐时视为同一固定步，避免回跳时出现一帧的优先级差异。
   const double script_frame =
@@ -358,11 +357,12 @@ float Physics::Impl::Advance(double seconds, const Frame& input,
     if (history && std::abs(exact - current.tick) > 1.e-6) {
       sampled.model = Identity();
       sampled.wind = {};
+      sampled.wind_scale = 1.f;
       sampled.layers.clear();
       if (!history(current.tick / double(kStepsPerSecond), sampled))
         continue;
-      Tick({sampled.skin, sampled.model, sampled.wind, &sampled.joints,
-            sampled.layers});
+      Tick({sampled.skin, sampled.model, sampled.wind * sampled.wind_scale,
+            &sampled.joints, sampled.layers, {}, sampled.wind});
     } else
       Tick(input);
   }
@@ -421,9 +421,8 @@ void Physics::LoadStage(const Rom& rom, const Song& song,
   for (const auto& cue : timeline.osage_steps) {
     if (cue.slot != performer || !std::isfinite(cue.time))
       continue;
-    // 同时刻的后续记录覆盖前值。负值恢复原始倍率，防止外部时间轴传入无效尺度。
-    impl_->step_cues[cue.time] =
-        cue.scale >= 0 && std::isfinite(cue.scale) ? cue.scale : 1.f;
+    // 同时刻保留最后一次写入，包括复位。StepAt 在与动作键仲裁后逐步取角色倍率。
+    impl_->step_cues[cue.time] = cue.scale;
   }
   impl_->motion_stages.clear();
   impl_->stages.clear();
@@ -433,34 +432,38 @@ void Physics::LoadStage(const Rom& rom, const Song& song,
       return nullptr;
     auto [it, added] = resolved.try_emplace(file, nullptr);
     if (added) {
-      auto& stage = impl_->stages[file];
+      Stage stage;
       if (stage.Read(rom.Local("stage_param/" + file))) {
         impl_->RegisterShapes(stage.attached);
-        it->second = &stage;
+        auto saved = impl_->stages.emplace(file, std::move(stage)).first;
+        it->second = &saved->second;
       }
     }
     return it->second;
   };
-  // 预演和实时场次共用同一份碰撞数据。独立文件（包括显式关闭地面的
-  // coli_no_ring）优先。文件缺失时按舞台名取基础地面，不能按文件名合并，
-  // 多个舞台可能指向同一个缺失文件，却具有不同的地面范围和高度。
+  // 15A659661 按舞台补齐整组地面，保留独立文件的静态和挂接对象。
+  // 共享文件的其他舞台可能有不同台阶，动作键也不能继承舞台的地面。
   Impl::StageFiles by_stage;
   auto resolve_stage = [&](const std::string& name,
                            const std::string& file) -> Stage* {
     auto [it, added] = by_stage.try_emplace(name, nullptr);
     if (!added)
       return it->second;
-    if (auto* loaded = resolve(file)) {
-      it->second = loaded;
-    } else if (const auto* record = rom.FindStage(name)) {
+    it->second = resolve(file);
+    if (it->second && it->second->has_ring)
+      return it->second;
+    if (const auto* record = rom.FindStage(name)) {
       const auto& ring = record->ring;
       auto& base = impl_->stages["stage_data:" + name];
+      if (it->second)
+        base = *it->second;
       base.x = ring.x;
       base.z = ring.z;
       base.width = ring.width;
       base.height = ring.height;
       base.inside = ring.inside;
       base.outside = ring.outside;
+      base.has_ring = true;
       it->second = &base;
     }
     return it->second;
@@ -527,7 +530,8 @@ void Physics::Inspect(const PhysicsFrame& pose, PhysicsReport& out) const {
     out.skin_overrides = sim.active_start->Count();
   }
   // 多条链共享碰撞体，调试视图使用当前显示帧关节重新定位，避免与子帧角色错位。
-  Frame input{pose.skin, pose.model, pose.wind, &pose.joints, pose.layers};
+  Frame input{pose.skin, pose.model, pose.wind * pose.wind_scale, &pose.joints,
+              pose.layers, {}, pose.wind};
   PhysicsPose joints;
   joints.reserve(sim.body_joints.size());
   for (const auto& [name, _] : sim.body_joints)
@@ -632,7 +636,8 @@ void Physics::InspectHair(HairReport& report) const {
 void Physics::Sample(double seconds, PhysicsPose& skin, const Mat& model,
                      Vec wind, const History& history,
                      const PhysicsPose* joints,
-                     std::span<const MotionLayer> layers, float merged_ratio) {
+                     std::span<const MotionLayer> layers, float merged_ratio,
+                     float wind_scale) {
   if (!impl_ || (impl_->chains.empty() && impl_->sheets.empty()))
     return;
   if (!std::isfinite(seconds) || seconds > 86400)
@@ -643,25 +648,27 @@ void Physics::Sample(double seconds, PhysicsPose& skin, const Mat& model,
   if (impl_->runtime_step && seconds < impl_->sample_seconds &&
       impl_->sample_seconds - seconds <= kRuntimeClockJitter)
     seconds = impl_->sample_seconds;
-  Frame input{skin, model, wind, joints, layers};
+  Frame input{skin, model, wind * wind_scale, joints, layers, {}, wind};
   float t = 1.f;
   // 暂停时换装、同帧多次取景只重建蒙皮，不重复推进或回退保留槽的发链。
-  if (impl_->runtime_step && seconds == impl_->sample_seconds) {
-    impl_->Draw(input, skin, t);
-    return;
-  }
-  if (merged_ratio > 0 && std::isfinite(merged_ratio) &&
-      CanAdvanceRuntime(seconds)) {
+  const bool redraw = impl_->runtime_step && seconds == impl_->sample_seconds;
+  const bool advance = !redraw && merged_ratio > 0 &&
+                       std::isfinite(merged_ratio) && CanAdvanceRuntime(seconds);
+  if (advance) {
     input.osage_clock.merged_ratio = merged_ratio;
     impl_->AdvanceRuntime(seconds, input);
-  } else {
+  } else if (!redraw) {
     // 离线定位和回跳只能使用确定性的固定步历史，不可从某台机器的显示间隔续算。
     if (impl_->runtime_step)
       impl_->ClearState();
     t = impl_->Advance(seconds, input, history);
   }
   impl_->sample_seconds = seconds;
-  if (impl_->current.last_visible >= 0)
-    impl_->Draw(input, skin, t);
+  if (impl_->current.last_visible < 0)
+    return;
+  // 只有本次调用的实时 Tick 使用了同一个 input，已完成选轨、关节和碰撞体变换。
+  if (!advance)
+    impl_->PrepareDisplay(input);
+  impl_->Draw(input, skin, t);
 }
 }  // namespace anydiva::rig

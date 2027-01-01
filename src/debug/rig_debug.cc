@@ -543,8 +543,13 @@ void RigDebug::Physics(const Actors& actors) {
                      int(info.sheets.size()), info.recorded);
   ImGui::TextWrapped("角色碰撞体 %d   舞台碰撞体 %d", shapes,
                      int(info.bodies.size()) - shapes);
-  ImGui::TextWrapped("世界风速   %+.4f   %+.4f   %+.4f  m/s", frame_.wind.x,
-                     frame_.wind.y, frame_.wind.z);
+  const auto wind = frame_.stage_wind;
+  const auto actor_wind = wind * frame_.wind_scale;
+  ImGui::TextWrapped("舞台风速（布料）   %+.4f   %+.4f   %+.4f  m/s",
+                     wind.x, wind.y, wind.z);
+  ImGui::TextWrapped("角色风速（倍率 %.3f）   %+.4f   %+.4f   %+.4f  m/s",
+                     frame_.wind_scale, actor_wind.x, actor_wind.y,
+                     actor_wind.z);
   for (const auto& s : info.sheets) {
     ImGui::TextWrapped("%.*s   %d x %d   %s   竖边最大偏差 %.3f mm",
                        int(s.name.size()), s.name.data(), s.width, s.height,

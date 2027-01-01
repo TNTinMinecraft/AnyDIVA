@@ -67,7 +67,17 @@ function Test-AnyDivaStyle([string]$Path, [string]$Style, [bool]$Contour, [strin
     } else {
         Assert-AnyDivaPass $frame 'Bright pass' 128 72
     }
-    Assert-AnyDivaPass $frame 'Exposure average' 2 2
+    if ($Cast) {
+        Assert-AnyDivaPass $frame 'Exposure average' 2 2
+    } else {
+        # 预热后重复同一时刻，均值应沿用前一拍，仍须有完整的 GPU 历史回读。
+        $average = $passes['Exposure average']
+        if (!$average -or [int]$average.submits -ne 0 -or
+            [int]$average.width -ne 2 -or [int]$average.height -ne 2 -or
+            @(Import-Csv -LiteralPath "$Path.history.csv").Count -ne 32) {
+            throw "A repeated timestamp did not reuse the exposure average in $Path"
+        }
+    }
     if (!$Cast -and ($passes.ContainsKey('Exposure history') -or $passes.ContainsKey('Luminance samples'))) {
         throw "A repeated timestamp must not overwrite exposure history in $Path"
     }
@@ -99,17 +109,21 @@ foreach ($api in $Backend) {
     & $Executable @common --output $output --pv 41 --style ft --cast $cast --start 16.016333333333 --frames 2 --capture-fps 60 --meter-hz 0
     if ($LASTEXITCODE) { throw "PV041 $api ft exited with $LASTEXITCODE" }
     Test-AnyDivaStyle (Join-Path $output 'pv041-mv-16.033') 'ft' $false $cast
-    # The original head metering coordinates come from the FT trace for this
-    # exact pair. OpenGL readback has its origin at the bottom of the image.
+    # 旧 C# 启动器的眼部蒙皮近似与 49D477 的头骨测光点不同。此处按
+    # j_kao_wj * (.055,0,.04) 独立重算固定参考，保留 1/4 像素投影偏移。
+    # 两个世界点分别为 (-.381535,1.329811,.738743)、(.374443,1.284899,-1.305234)。
+    # 相机纵向视角 .244728 rad，无滚转，OpenGL 读回时翻转 Y。
     $meter = Import-Csv (Join-Path $output 'pv041-mv-16.033.meter.csv')
-    $faceX = @(0.389285,0.889035)
-    $faceY = @(0.431030,0.487634)
+    $faceX = @(0.389665,0.893735)
+    $faceY = @(0.431040,0.486996)
+    $faceDy = @(0.056594,0.028920)
     if ($meter.Count -ne 4) { throw "Expected four metering slots on $api" }
     for ($i = 0; $i -lt 2; ++$i) {
         $x = [double]$meter[$i].x
         $y = [double]$meter[$i].y
         if ($api -eq 'opengl') { $y = 1.0 - $y }
-        if ([Math]::Abs($x-$faceX[$i]) -gt 0.002 -or [Math]::Abs($y-$faceY[$i]) -gt 0.002 -or
+        if ([Math]::Abs($x-$faceX[$i]) -gt 0.0001 -or [Math]::Abs($y-$faceY[$i]) -gt 0.0001 -or
+            [Math]::Abs([double]$meter[$i].dy-$faceDy[$i]) -gt 0.0001 -or
             [double]$meter[$i].weight -lt 1.25) { throw "Misplaced face meter on $api, actor $i" }
     }
     $effective = [double]$meter[0].effective

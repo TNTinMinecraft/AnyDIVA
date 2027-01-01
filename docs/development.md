@@ -29,6 +29,7 @@
 | `-S shaders/tool` | bgfx.cmake、bx、bimg、bgfx |
 | `-DANYDIVA_DESKTOP_PROBE_ONLY=ON` | 着色器工具所用的四项源码和 SDL2 |
 | 默认桌面构建 | 核心和探针所需依赖、Dear ImGui、stb，另为 MinGW UCRT64 x64 提供静态 libvpx |
+| [Android 播放器](android-rom.md) | 核心、SDL2、bgfx 及其依赖、Dear ImGui、stb 和 libvpx 1.16.0 源码。预下载时加 `-DANYDIVA_PREFETCH_ANDROID=ON` |
 
 zlib 和线程库由目标工具链提供。[标准库检查](../cmake/StandardLibrary.cmake)通过编译与链接探测浮点解析和 `std::jthread`。离线预下载会同时保留 fast_float 8.0.2，供使用 libc++ 的目标复用。成员名称现在直接比较，移除了 xxHash 依赖。其他桌面工具链使用系统 libvpx 或指定 [libvpx 路径](cross-platform.md)。`deps/cpk` 属于项目源码，请保留。
 

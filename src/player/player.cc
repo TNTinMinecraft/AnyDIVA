@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "app/input.h"
+#include "app/touch_pad.h"
 #include "gameplay/hud.h"
 #include "gameplay/rhythm.h"
 #include "media/hitsound.h"
@@ -37,6 +38,8 @@ class Session {
   Renderer& renderer_;
   PlayerExit exit_ = PlayerExit::kQuit;
   Input input_;
+  TouchPad touch_;
+  bool using_controller_{};
   player::LibraryHost catalog_;
   player::FrameCapture captures_;
   player::PlaybackPacer pacer_;
@@ -285,10 +288,46 @@ class Session {
 
   // 清除上一局的实体来源。正常暂停只冻结时钟，同一局切换演出分支也保留当前持键。
   void DropPlayInput() {
+    CancelTouch();
     std::vector<SDL_KeyboardEvent> ignored;
     input_.ReleaseAll(ignored);
     if (show_)
       show_->reset_input = false;
+  }
+
+  bool TouchPlay() const {
+    return opts_.touch_scale > 0 && !opts_.check && !opts_.trace_sync &&
+           !IsLoading() && !input_.BlocksPlayback() && show_ &&
+           !(show_->show_panels && (show_->debug || show_->pipeline)) &&
+           player::LiveContext(show_.get(), catalog_->menu) ==
+               InputContext::kPlaying;
+  }
+
+  // 暂停页会接管手指的抬起事件。移除虚拟来源，不能同时松开仍按住的实体手柄。
+  void CancelTouch() {
+    if (!touch_.Active())
+      return;
+    touch_.Clear();
+    SDL_Event removed{};
+    removed.type = SDL_CONTROLLERDEVICEREMOVED;
+    removed.cdevice.which = Input::kTouchPadID;
+    removed.cdevice.timestamp = SDL_GetTicks();
+    input_.Process(removed, player::LiveContext(show_.get(), catalog_->menu));
+  }
+
+  void RouteInput(const SDL_Event& event) {
+    for (const auto& key : input_.Process(
+             event, player::LiveContext(show_.get(), catalog_->menu)))
+      Dispatch(key);
+    if (show_ && show_->reset_input)
+      DropPlayInput();
+    if (input_.ArcadeTouch() && show_ && show_->hit && show_->hud &&
+        show_->hud->hit_sounds)
+      show_->hit->Tap(HitCue::kTouch);
+    if (input_.Opened())
+      KeepPaused();
+    if (touch_.Active() && !TouchPlay())
+      CancelTouch();
   }
 
 #ifdef __ANDROID__
@@ -302,6 +341,8 @@ class Session {
       paused_on_load_ = false;
     if (show_ && show_->reset_input)
       DropPlayInput();
+    if (touch_.Active() && !TouchPlay())
+      CancelTouch();
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
 #ifdef __ANDROID__
@@ -332,6 +373,13 @@ class Session {
         }
       }
 #endif
+      // SDL 会先投递第一指模拟的鼠标按下。演奏时只收多指事件，保留松键以结束上页的点击。
+      const bool pad = TouchPlay();
+      if (pad && ((event.type == SDL_MOUSEBUTTONDOWN &&
+                   event.button.which == SDL_TOUCH_MOUSEID) ||
+                  (event.type == SDL_MOUSEMOTION &&
+                   event.motion.which == SDL_TOUCH_MOUSEID)))
+        continue;
       if (!opts_.trace_sync)
         platform::ProcessUiEvent(event);
       if (event.type == SDL_QUIT) {
@@ -372,16 +420,22 @@ class Session {
       input_.SetVibration(catalog_->menu.ControllerVibration());
       input_.SetArcadeController(catalog_->menu.ArcadeController(),
                                  catalog_->rom.root);
-      for (const auto& key : input_.Process(
-               event, player::LiveContext(show_.get(), catalog_->menu)))
-        Dispatch(key);
-      if (show_ && show_->reset_input)
-        DropPlayInput();
-      if (input_.ArcadeTouch() && show_ && show_->hit && show_->hud &&
-          show_->hud->hit_sounds)
-        show_->hit->Tap(HitCue::kTouch);
-      if (input_.Opened())
-        KeepPaused();
+      if (pad &&
+          (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERMOTION ||
+           event.type == SDL_FINGERUP)) {
+        if (event.type == SDL_FINGERDOWN &&
+            event.tfinger.touchId != SDL_MOUSE_TOUCHID)
+          using_controller_ = false;
+        for (const auto& control :
+             touch_.Process(event.tfinger, ImGui::GetIO().DisplaySize))
+          RouteInput(control);
+      } else {
+        if (event.type == SDL_CONTROLLERBUTTONDOWN ||
+            (event.type == SDL_CONTROLLERAXISMOTION &&
+             std::abs(int(event.caxis.value)) > 16000))
+          using_controller_ = true;
+        RouteInput(event);
+      }
     }
 #ifdef __ANDROID__
     if (editing_ && !SDL_IsTextInputActive())
@@ -394,6 +448,9 @@ class Session {
             InputContext::kPlaying) {
       const bool blocked = input_.Opened() || ImGui::GetIO().WantTextInput;
       show_->QueueRhythm(blocked ? RhythmInput{} : sample);
+      if (!blocked && sample.touch_pulse && opts_.touch_feedback &&
+          catalog_->menu.TouchVibration())
+        opts_.touch_feedback();
     }
   }
 
@@ -683,6 +740,9 @@ class Session {
     } else {
       catalog_->menu.Draw(renderer_);
     }
+    if (TouchPlay() &&
+        (!using_controller_ || !input_.HasController() || touch_.Active()))
+      touch_.Draw(ImGui::GetIO().DisplaySize, show_->hud->rhythm_icons);
     input_.Draw();
 #ifdef __ANDROID__
     auto& io = ImGui::GetIO();

@@ -251,7 +251,7 @@ done
 
 ## Android ARM64 播放器
 
-[Android 测试 APK](android-rom.md) 沿用 Gradle 的 `ANYDIVA_ANDROID_CATALOG` 开关。两个宿主共用 [CMake 源码清单](../src/CMakeLists.txt)，Android 的 `SDL_main` 向 [RunPlayer](../src/player/player.cc) 提供已挂载的 ROM 和借用 SDL 窗口的 [Renderer](../src/pipeline/render.cc)。游戏菜单、ImGui 曲库、后台装载、3D 舞台和音频均走同一条路径。Android 使用内嵌 ESSL 着色器，当前构建关闭 libvpx。
+[Android 测试 APK](android-rom.md) 沿用 Gradle 的 `ANYDIVA_ANDROID_CATALOG` 开关。两个宿主共用 [CMake 源码清单](../src/CMakeLists.txt)，Android 的 `SDL_main` 向 [RunPlayer](../src/player/player.cc) 提供已挂载的 ROM 和借用 SDL 窗口的 [Renderer](../src/pipeline/render.cc)。游戏菜单、ImGui 曲库、后台装载、3D 舞台、音频和 VP9 视频均走同一条路径。Android 使用内嵌 ESSL 着色器，由 [AndroidVpx.cmake](../cmake/AndroidVpx.cmake) 构建静态解码库。
 
 Android 宿主保存系统授权的目录 URI，向核心提供 CPK 的只读描述符。核心使用虚拟资源根，不把 URI 传给 `std::filesystem`。命令行核心仍可用 `Launch::Parse(argv, installation, files_dir)` 提供私有数据目录。
 
@@ -265,7 +265,7 @@ Android 宿主保存系统授权的目录 URI，向核心提供 CPK 的只读描
 | --- | --- | --- |
 | Windows MinGW x64 | 桌面构建 137 项测试通过，包含 71 项单测、65 项带 ROM 标签的集成测试及 `input_slider_rom`。无窗口构建 67 项单测通过，另通过 188 项头文件检查 | 发布包未重建 |
 | Ubuntu 24.04 WSL2 x86-64 | GCC 13.3、通用 KKdLib、强制 fast_float，67 项 CPU 单测和 9 项解包 ROM 集成通过 | 原生桌面窗口与图形后端 |
-| Android ARM64 | NDK r28c 交叉编译核心、67 个测试程序和两个 CPK 实盘工具，已验证 AArch64 ELF 和动态依赖。Android 15 实机通过 12 项核心测试，SDL2 和 bgfx OpenGL ES 实机验证 ImGui 触控曲库、原包读取、切换语言和 DLC、后台恢复、游戏菜单及实时 3D MV 和音频 | 触屏演奏与 VP9 视频 |
+| Android ARM64 | NDK r28c 交叉编译核心、67 个测试程序和两个 CPK 实盘工具，已验证 AArch64 ELF 和动态依赖。Android 15 实机通过 12 项核心测试，SDL2 和 bgfx OpenGL ES 实机验证 ImGui 触控曲库、原包读取、切换语言和 DLC、后台恢复、游戏菜单、实时 3D MV、音频、VP9 视频、混合背景、触屏双摇杆和多指演奏 | 实体手柄兼容性与后台续播 |
 | macOS Apple Silicon | 核心 67/67、桌面 72/72（含 Python 3.9 以上版本的报告检查）、Metal 14/14（12 项真实 CPK 和 2 项窗口探针）。实测 AppKit 选择与取消、偏好恢复、桌面全屏、模拟 2× 渲染和 CoreAudio 整曲播放 | 原生 2× Retina、跨屏缩放、音频设备热切换和 Intel Mac |
 
 Apple Silicon 实机的 Noop、Metal 和自动选择探针各提交 3 帧，自动模式选中 Metal。当前会话报告 1× 缩放。四包在九种语言和两种 DLC 状态下均可读取，关闭 DLC 时 181 首，开启后 254 首。另完成 1,061 份 DSC、2,906,535 条指令的解码，本机未提供独立摘要参考表。独立的 CoreAudio 探针在 48 kHz 下采样 240 次，队列和播放器时钟均无倒退。

@@ -103,6 +103,7 @@ int main() {
   p.rhythm_display.clear_marks = 2;
   p.rhythm_display.rhythm_icons = 12;
   p.rhythm_display.vibration = false;
+  p.rhythm_display.touch_vibration = true;
   p.rhythm_display.arcade_controller = true;
   p.rhythm_display.arcade_offset = 116;
   p.rhythm_display.sing_on_miss = false;
@@ -157,7 +158,8 @@ int main() {
   check(!q.rhythm_display.lyrics && !q.rhythm_display.hit_sounds &&
             q.rhythm_display.dim == .65f && q.rhythm_display.modifier == 3,
         "rhythm options mismatch");
-  check(q.rhythm_display.clear_marks == 2 && !q.rhythm_display.vibration,
+  check(q.rhythm_display.clear_marks == 2 && !q.rhythm_display.vibration &&
+            q.rhythm_display.touch_vibration,
         "operation settings lost");
   check(q.rhythm_display.rhythm_icons == 12, "melody icons lost");
   check(q.rhythm_display.arcade_controller &&
@@ -320,8 +322,9 @@ int main() {
 #endif
   write("{}");
   auto legacy = Preferences::Load(file);
-  check(legacy.rhythm_display.vibration && legacy.rhythm_display.assist &&
-            legacy.offsets_by_pv.empty() &&
+  check(legacy.rhythm_display.vibration &&
+            !legacy.rhythm_display.touch_vibration &&
+            legacy.rhythm_display.assist && legacy.offsets_by_pv.empty() &&
             legacy.rhythm_display.clear_marks == 0 &&
             legacy.rhythm_display.rhythm_icons == 0 &&
             legacy.rhythm_display.sing_on_miss &&

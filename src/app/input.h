@@ -57,6 +57,7 @@ struct InputMapping {
 struct RhythmInput {
   uint64_t slots{}, fresh{}, released{};
   uint16_t down{}, pressed{}, lifted{};
+  bool touch_pulse{};  ///< 同一轮多指或两轴同时触发时只反馈一次。
 
   /// 来源变化也必须交给 HOLD 检查，即使合成的方向仍然按住。
   bool Changed() const { return fresh || released || pressed || lifted; }
@@ -67,6 +68,9 @@ class KeyAssignment;
 /// 在主线程持有 SDL 手柄句柄，合并键盘、手柄键和摇杆输入，输出播放器使用的按键事件。
 class Input {
  public:
+  /// 屏幕手柄走相同的 SDL 控制器事件，使用独立于设备和 SDL 无效 ID 的来源。
+  static constexpr SDL_JoystickID kTouchPadID = -2;
+
   /// 复制可选映射并枚举手柄。手柄初始化失败时，键盘仍可用，错误由 Status() 返回。
   explicit Input(const InputMapping* mapping = nullptr);
 
@@ -142,6 +146,8 @@ class Input {
     std::array<bool, 2> triggers{};
     std::array<ArcadeSlider::Half, 2> slider;
     std::array<SDL_Keycode, SDL_CONTROLLER_BUTTON_MAX> shortcuts{};
+    std::array<int8_t, 2> tilt{};
+    SDL_Keycode navigation{};
 
     /// 撤销判定键，仍在偏转的摇杆要先回中或反向。跨页的快捷键另行处理。
     void ReleaseLanes() {
@@ -188,9 +194,11 @@ class Input {
   /// 仅在演奏页面映射物理键并去掉判定键的重复事件。
   void Key(const SDL_KeyboardEvent& event, InputContext context,
            std::vector<SDL_KeyboardEvent>& out);
-  /// 将左右摇杆的横轴各映射到一对滑动键。暂停时仅记录待回中的方向。
-  void Stick(const SDL_ControllerAxisEvent& axis, bool playing,
+  /// 菜单左摇杆导航。演奏横轴映射滑动，触屏纵轴映射同侧的上下音符。
+  void Stick(const SDL_ControllerAxisEvent& axis, InputContext context,
              std::vector<SDL_KeyboardEvent>& out);
+  void NavigateStick(const SDL_ControllerAxisEvent& axis, bool active,
+                     std::vector<SDL_KeyboardEvent>& out);
   /// 记录控制器实体按钮或扳机产生的槽变化，时间戳单位为毫秒。
   void PadLane(int instance, int code, bool down, uint32_t timestamp,
                std::vector<SDL_KeyboardEvent>& out);

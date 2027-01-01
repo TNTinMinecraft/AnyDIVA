@@ -339,8 +339,9 @@ void Show::DrawForeground(Renderer& r, double t, bool stage, bool frame,
   }
   if ((layers & 2) && titles)
     r.SceneAet(front_layer, titles->front_draws, front, true);
-  // 淡出和缺图提示属于演出的 ImGui 叠层，不能盖住载入页和署名。
-  if (opening)
+  // ImGui 在 ROM 界面之后合成。载入和演奏结算时保留场景背景，
+  // 跳过演出叠层，避免停在曲末的淡出遮住成绩和重开菜单。
+  if (opening || (game && finished))
     return;
   // 已经装载视频时 102(-1, …) 或 68(0) 可以主动清屏，不能误触缺图标题提示。
   if (!stage && !actors && !frame && !game && !layers && !movie &&

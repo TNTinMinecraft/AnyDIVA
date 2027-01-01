@@ -13,6 +13,7 @@
 
 #include <imgui.h>
 
+#include "app/touch_pad.h"
 #include "menu/timing_adjust.h"
 
 using namespace anydiva;
@@ -1058,11 +1059,140 @@ void AssignmentDraw() {
   ImGui::DestroyContext(context);
 }
 
-void VirtualPad() {
+// 以短边 1000 的横屏窗口测试落点。触摸先规范化，再经过与真机相同的手柄映射。
+void TouchControls(float width) {
+  TouchPad pad;
   Input input;
-  int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
-                                        SDL_CONTROLLER_AXIS_MAX,
-                                        SDL_CONTROLLER_BUTTON_MAX, 0);
+  auto finger = [&](Uint32 type, SDL_FingerID id, float x, float y,
+                    SDL_TouchID device = 1) {
+    SDL_TouchFingerEvent e{};
+    e.type = type;
+    e.touchId = device;
+    e.fingerId = id;
+    e.timestamp = 314;
+    e.x = x / width;
+    e.y = y / 1000;
+    for (const auto& event : pad.Process(e, {width, 1000})) {
+      Check(event.common.timestamp == 314, "lost touch timestamp");
+      input.Process(event, kPlaying);
+    }
+    return input.TakeRhythmInput();
+  };
+  finger(SDL_FINGERDOWN, 0, 211, 573, SDL_MOUSE_TOUCHID);
+  Check(!pad.Active(), "mouse synthesized a finger");
+  Check(finger(SDL_FINGERDOWN, 0, 211, 573).pressed == 1, "left up");
+  Check(!finger(SDL_FINGERDOWN, 0, 211, 573, 2).Changed(),
+        "two fingers retriggered the same note");
+  auto chord = finger(SDL_FINGERDOWN, 1, width - 211, 819);
+  Check(chord.down == 0x101 && chord.pressed == 0x100, "touch chord");
+  Check(!finger(SDL_FINGERUP, 0, 0, 0).Changed(), "early release");
+  Check(finger(SDL_FINGERUP, 0, 0, 0, 2).down == 0x100, "lost second finger");
+  auto drag = finger(SDL_FINGERMOTION, 1, width - 88, 696);
+  Check(drag.down == 0x80 && drag.lifted == 0x100, "face button drag");
+  Check(!finger(SDL_FINGERUP, 1, 0, 0).down && !pad.Active(), "stuck button");
+
+  Check(!finger(SDL_FINGERDOWN, 0, 211, 303).Changed(), "stick center");
+  finger(SDL_FINGERMOTION, 0, 128, 303);
+  auto both = finger(SDL_FINGERDOWN, 1, width - 128, 303);
+  Check(both.down == 0x810 && both.pressed == 0x800, "independent slides");
+  Check(!finger(SDL_FINGERDOWN, 2, 273, 303).Changed(), "stick stolen");
+  Check(finger(SDL_FINGERMOTION, 0, width / 2, 303).down == 0x820,
+        "stick reversal outside pad");
+  Check(finger(SDL_FINGERUP, 1, 0, 0).down == 0x20, "return one stick");
+  auto up = finger(SDL_FINGERMOTION, 0, 211, 185);
+  Check(up.down == 1 && up.touch_pulse && up.fresh, "stick up");
+  Check(!finger(SDL_FINGERMOTION, 0, 209, 200).touch_pulse,
+        "feedback repeated during hold");
+  Check(!finger(SDL_FINGERDOWN, 2, 211, 573).Changed(),
+        "face button duplicated stick source");
+  Check(finger(SDL_FINGERUP, 0, 0, 0).down == 1, "stick released held note");
+  Check(!finger(SDL_FINGERUP, 2, 0, 0).down, "held button not released");
+  auto diagonal = finger(SDL_FINGERDOWN, 1, width - 291, 383);
+  Check(diagonal.down == 0x500 && diagonal.touch_pulse, "left and down");
+  auto reverse = finger(SDL_FINGERMOTION, 1, width - 131, 223);
+  Check(reverse.down == 0x840 && reverse.touch_pulse, "right and up");
+  auto release = finger(SDL_FINGERUP, 1, 0, 0);
+  Check(!release.down && !release.touch_pulse, "stick released both axes");
+  finger(SDL_FINGERDOWN, 0, 128, 303);
+  pad.Clear();
+  input.Process(Disconnect(Input::kTouchPadID), InputContext::kPaused);
+  Check(!finger(SDL_FINGERMOTION, 0, 128, 303).down && !pad.Active(),
+        "motion recaptured after pause");
+}
+
+void TouchAndPhysicalPad() {
+  constexpr auto touch = Input::kTouchPadID;
+  constexpr auto a = SDL_CONTROLLER_BUTTON_A, b = SDL_CONTROLLER_BUTTON_B;
+  auto mapping = InputMapping::Defaults();
+  std::swap(mapping.buttons[7], mapping.buttons[8]);
+  Input input(mapping);
+  Expect(input.Process(Button(touch, a), kPlaying), SDLK_k, SDL_KEYDOWN,
+         "screen A followed controller remap");
+  Check(input.TakeRhythmInput().touch_pulse,
+        "screen feedback depends on physical rumble");
+  input.SetVibration(true);
+  Expect(input.Process(Button(7, a), kPlaying), SDLK_l, SDL_KEYDOWN,
+         "physical A ignored controller remap");
+  Check(!input.TakeRhythmInput().touch_pulse,
+        "physical controller triggered phone feedback");
+  Check(input.Process(Button(7, b), kPlaying).empty(),
+        "physical B retriggered screen A");
+  Check(input.Process(Disconnect(touch), kPlaying).empty(),
+        "touch cancellation released physical hold");
+  Expect(input.Process(Button(7, b, false), kPlaying), SDLK_k, SDL_KEYUP,
+         "touch cancellation retained screen A");
+  Expect(input.Process(Button(7, a, false), kPlaying), SDLK_l, SDL_KEYUP,
+         "physical hold not released");
+  input.Process(Button(touch, b), kPlaying);
+  input.SetMapping(InputMapping::Defaults());
+  Check(input.Process(Button(touch, b), kPlaying).empty(),
+        "remap released an active screen button");
+  Expect(input.Process(Button(touch, b, false), InputContext::kPaused), SDLK_l,
+         SDL_KEYUP, "paused screen release");
+}
+
+void StickNavigation() {
+  Input input;
+  constexpr auto menu = InputContext::kMenu;
+  constexpr auto x = SDL_CONTROLLER_AXIS_LEFTX;
+  constexpr auto y = SDL_CONTROLLER_AXIS_LEFTY;
+  Check(input.Process(Stick(7, y, -12000), menu).empty(), "menu stick drift");
+  Expect(input.Process(Stick(7, y, -23000), menu), SDLK_UP, SDL_KEYDOWN,
+         "menu stick up");
+  Check(input.Process(Stick(7, y, -13500), menu).empty() &&
+            input.Process(Stick(7, x, 24500), menu).empty(),
+        "menu stick jitter or diagonal");
+  Expect(input.Process(Stick(7, y, 0), menu), SDLK_UP, SDL_KEYUP,
+         "menu stick release");
+  Check(input.Process(Stick(7, x, 25700), kPlaying).empty() &&
+            !input.TakeRhythmInput().Changed(),
+        "menu stick turned into a slide");
+  input.Process(Stick(7, x, 0), kPlaying);
+  Expect(input.Process(Stick(7, x, 25700), kPlaying), SDLK_e, SDL_KEYDOWN,
+         "slide after menu stick rearmed");
+  Expect(input.Process(Stick(7, x, 0), InputContext::kPaused), SDLK_e,
+         SDL_KEYUP, "release paused slide before navigation");
+  Expect(input.Process(Stick(7, y, 22000), InputContext::kPaused), SDLK_DOWN,
+         SDL_KEYDOWN, "pause navigation");
+  input.Process(Focus(false), menu);
+  input.Process(Focus(true), menu);
+  Check(input.Process(Stick(7, y, 23200), menu).empty() &&
+            input.Process(Stick(7, y, 0), menu).empty(),
+        "focus restored a deflected stick");
+  input.SetArcadeController(true, {});
+  Expect(input.Process(Stick(Input::kTouchPadID, x, -25000), kPlaying), SDLK_q,
+         SDL_KEYDOWN, "arcade mode consumed virtual stick");
+  Expect(input.Process(Stick(Input::kTouchPadID, x, 0), kPlaying), SDLK_q,
+         SDL_KEYUP, "virtual stick held in arcade mode");
+}
+
+void VirtualPad(bool generic) {
+  Input input;
+  int index =
+      generic ? SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_UNKNOWN, 4, 12, 1)
+              : SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+                                          SDL_CONTROLLER_AXIS_MAX,
+                                          SDL_CONTROLLER_BUTTON_MAX, 0);
   Check(index >= 0, SDL_GetError());
   SDL_Joystick* joystick = SDL_JoystickOpen(index);
   Check(joystick != nullptr, SDL_GetError());
@@ -1088,8 +1218,7 @@ void VirtualPad() {
   };
   pump();
   Check(input.HasController(), "virtual device not connected");
-  auto tap = [&](InputContext context, SDL_GameControllerButton b,
-                 SDL_Keycode expected) {
+  auto tap = [&](InputContext context, int b, SDL_Keycode expected) {
     Check(SDL_JoystickSetVirtualButton(joystick, b, 1) == 0, SDL_GetError());
     SDL_JoystickUpdate();
     Expect(pump(context), expected, SDL_KEYDOWN, "virtual navigation press");
@@ -1097,6 +1226,29 @@ void VirtualPad() {
     SDL_JoystickUpdate();
     Expect(pump(context), expected, SDL_KEYUP, "virtual navigation release");
   };
+  if (generic) {
+    Check(SDL_IsGameController(index), "missing fallback SDL mapping");
+    tap(InputContext::kMenu, 1, SDLK_RETURN);
+    tap(kPlaying, 0, SDLK_j);
+    tap(kPlaying, 6, SDLK_u);
+    tap(kPlaying, 9, SDLK_SPACE);
+    Check(SDL_JoystickSetVirtualAxis(joystick, 1, 26000) == 0, SDL_GetError());
+    SDL_JoystickUpdate();
+    Expect(pump(InputContext::kMenu), SDLK_DOWN, SDL_KEYDOWN,
+           "generic menu axis");
+    Check(SDL_JoystickSetVirtualAxis(joystick, 1, 0) == 0, SDL_GetError());
+    SDL_JoystickUpdate();
+    Expect(pump(InputContext::kMenu), SDLK_DOWN, SDL_KEYUP,
+           "generic menu axis centered");
+    Check(SDL_JoystickSetVirtualHat(joystick, 0, SDL_HAT_LEFT) == 0,
+          SDL_GetError());
+    SDL_JoystickUpdate();
+    Expect(pump(), SDLK_a, SDL_KEYDOWN, "generic direction hat");
+    Check(SDL_JoystickDetachVirtual(index) == 0, SDL_GetError());
+    Expect(pump(), SDLK_a, SDL_KEYUP, "generic unplug held a note");
+    SDL_JoystickClose(joystick);
+    return;
+  }
   constexpr auto movie = InputContext::kMovie, cast = InputContext::kCast;
   tap(InputContext::kMenu, SDL_CONTROLLER_BUTTON_X, SDLK_g);
   tap(InputContext::kMenu, SDL_CONTROLLER_BUTTON_Y, SDLK_t);
@@ -1165,6 +1317,7 @@ void VirtualPad() {
   SDL_JoystickClose(joystick);
 }
 }  // namespace
+
 int main(int argc, char** argv) try {
   SDL_SetMainReady();
   Check(SDL_Init(SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER) == 0,
@@ -1192,7 +1345,12 @@ int main(int argc, char** argv) try {
   RhythmSlides();
   TriggerCapture();
   AssignmentDraw();
-  VirtualPad();
+  TouchControls(1778);
+  TouchControls(2147);
+  TouchAndPhysicalPad();
+  StickNavigation();
+  VirtualPad(false);
+  VirtualPad(true);
   SDL_Quit();
   std::cout
       << "Input mapping, HOLD ownership, keyboard repeat, Live controls, virtual controller hotplug and focus passed\n";

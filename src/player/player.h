@@ -25,6 +25,7 @@ struct Options {
   AssetOptions assets;
   // 文档提供方不提供可重新打开的磁盘路径。由宿主选择目录并重建只读挂载。
   std::function<void()> pick_directory;
+  std::function<void()> touch_feedback;  ///< 宿主提供的触屏短振。
   std::function<Rom(const AssetOptions&)> open_assets;
   /// 重挂成功后在主线程通知宿主补齐新曲库字形，不能在加载线程访问 ImGui。
   std::function<void(const Rom&)> assets_loaded;

@@ -5,6 +5,8 @@
   "dlcEnabled": true,
   "autoSave": true,
   "renderPercent": 100,
+  "touchVibration": false,
+  "controllerVibration": true,
   "menuLanguage": "ja",
   "menu": "rom",
   "style": "mm"

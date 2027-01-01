@@ -2,6 +2,11 @@ set(ANYDIVA_VPX_ROOT "" CACHE PATH "Target libvpx prefix")
 set(ANYDIVA_VPX_INCLUDE_DIR "" CACHE PATH "Override the libvpx include directory")
 set(ANYDIVA_VPX_LIBRARY "" CACHE FILEPATH "Override the libvpx library file")
 
+if(ANDROID AND NOT ANYDIVA_VPX_ROOT AND NOT ANYDIVA_VPX_INCLUDE_DIR AND NOT ANYDIVA_VPX_LIBRARY)
+  include("${CMAKE_CURRENT_LIST_DIR}/AndroidVpx.cmake")
+  return()
+endif()
+
 # 只把用户指定的路径写入缓存。切换前缀后重新查找，避免复用旧工具链的库。
 set(_vpx_root "${ANYDIVA_VPX_ROOT}")
 if(MINGW)
@@ -28,6 +33,10 @@ endif()
 set(_vpx_search)
 if(_vpx_root)
   set(_vpx_search PATHS "${_vpx_root}" NO_DEFAULT_PATH)
+  if(ANDROID)
+    # 显式提供的目标库前缀位于构建机上，不应再拼接 NDK sysroot。
+    list(APPEND _vpx_search NO_CMAKE_FIND_ROOT_PATH)
+  endif()
 endif()
 if(ANYDIVA_VPX_INCLUDE_DIR)
   set(_vpx_include "${ANYDIVA_VPX_INCLUDE_DIR}")
@@ -51,7 +60,7 @@ if(NOT EXISTS "${_vpx_include}/vpx/vp8dx.h" OR
    NOT EXISTS "${_vpx_include}/vpx/vpx_decoder.h" OR
    NOT EXISTS "${_vpx_library}" OR IS_DIRECTORY "${_vpx_library}")
   message(FATAL_ERROR
-    "libvpx is required for ANYDIVA_DESKTOP. Install the target development package, "
+    "libvpx is required for the player. Install the target development package, "
     "set ANYDIVA_VPX_ROOT or provide ANYDIVA_VPX_INCLUDE_DIR and ANYDIVA_VPX_LIBRARY.")
 endif()
 message(STATUS "AnyDIVA libvpx: ${_vpx_library}")

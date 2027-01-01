@@ -457,6 +457,8 @@ Preferences Parse(string_view input, string& extra) {
         p.rhythm_display.rhythm_icons = Json::Integer(j.Number(), 0, 12);
       else if (key == "controllerVibration")
         p.rhythm_display.vibration = j.Boolean();
+      else if (key == "touchVibration")
+        p.rhythm_display.touch_vibration = j.Boolean();
       else if (key == "arcadeController")
         p.rhythm_display.arcade_controller = j.Boolean();
       else if (key == "arcadeOffsetMs")
@@ -714,6 +716,7 @@ string Encode(const Preferences& p, string_view extra) {
   add("clearMarks", std::to_string(p.rhythm_display.clear_marks));
   add("rhythmIcons", std::to_string(p.rhythm_display.rhythm_icons));
   add("controllerVibration", p.rhythm_display.vibration ? "true" : "false");
+  add("touchVibration", p.rhythm_display.touch_vibration ? "true" : "false");
   add("arcadeController",
       p.rhythm_display.arcade_controller ? "true" : "false");
   add("arcadeOffsetMs", Num(p.rhythm_display.arcade_offset));

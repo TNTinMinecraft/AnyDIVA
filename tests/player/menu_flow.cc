@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <utility>
 
 #include <imgui_impl_sdl2.h>
@@ -865,6 +867,16 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
   key(SDLK_RETURN);
   Require(library.quit, "Exit confirmation failed");
   renderer.VerifyCaptures(shots);
+  // 结算状态能正常翻页时，终场淡出仍可能遮住整个 HUD。等 GPU 回读完毕，
+  // 再核对同一曲末时刻的成绩详情与重开菜单确实呈现了不同画面。
+  if (launch && bgfx::getRendererType() != bgfx::RendererType::Noop) {
+    std::ifstream detail(opts.output / "rhythm-detail.png", std::ios::binary);
+    std::ifstream actions(opts.output / "rhythm-actions.png", std::ios::binary);
+    Require(detail && actions, "Missing rhythm result screenshots");
+    using Bytes = std::istreambuf_iterator<char>;
+    Require(!std::equal(Bytes(detail), Bytes(), Bytes(actions), Bytes()),
+            "Rhythm result and retry menu rendered identical frames");
+  }
   std::cout << (launch ? "Full flow" : "Menu") << " passed, " << shots
             << " captured frames on " << renderer.Backend() << '\n';
 }

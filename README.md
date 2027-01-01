@@ -25,7 +25,7 @@ open out/macos/AnyDIVA.app
 
 ### Android ARM64
 
-用 Android Studio 打开 [android](android/) 构建[测试 APK](docs/android-rom.md)。选择含 CPK 的目录后，使用与桌面相同的游戏菜单或 ImGui 曲库，通过 SDL2 和 bgfx OpenGL ES 播放实时 3D MV。点封面后选择“PV 鉴赏 开始”，或在 ImGui 列表双击曲目。暂不支持 VP9 预录视频，节奏演奏尚未做触屏适配。
+用 Android Studio 打开 [android](android/) 构建[测试 APK](docs/android-rom.md)。选择含 CPK 的目录后，使用与桌面相同的游戏菜单或 ImGui 曲库，播放实时 3D MV、VP9 预录视频和带视频背景的 3D 演出。点封面后选择“PV 鉴赏 开始”，或在 ImGui 列表双击曲目。节奏游戏和练习可使用[屏幕双摇杆或 SDL 手柄](docs/usage.md#手柄和触屏演奏)。
 
 ### Windows
 

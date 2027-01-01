@@ -236,6 +236,16 @@ void Library::Menu(const char* renderer) {
   if (ImGui::BeginMenu("设置")) {
     if (ImGui::MenuItem("设置与键位", "O / Start"))
       show_settings_ = true;
+    if (open_assignment_ && ImGui::MenuItem("输入与手柄设置", "Ctrl+F3"))
+      open_assignment_(false);
+    if (opts_.touch_scale > 0 &&
+        ImGui::MenuItem("虚拟手柄振动", nullptr, &rhythm_display_.touch_vibration,
+                        bool(opts_.touch_feedback))) {
+      if (rhythm_display_.touch_vibration)
+        opts_.touch_feedback();
+      if (save_options_)
+        save_options_();
+    }
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("帮助")) {

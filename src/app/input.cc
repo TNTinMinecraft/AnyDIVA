@@ -51,8 +51,57 @@ bool LaneKey(SDL_Keycode key) {
 uint64_t BindingBit(const auto& bindings, int code) {
   if (!code)
     return 0;
-  const auto it = std::find(bindings.begin(), bindings.end(), code);
-  return it == bindings.end() ? 0 : uint64_t{1} << (it - bindings.begin());
+  const auto first = std::begin(bindings), end = std::end(bindings);
+  const auto it = std::find(first, end, code);
+  return it == end ? 0 : uint64_t{1} << (it - first);
+}
+
+// 屏幕图标表示固定音符，实体设备改键不应改变触屏的含义。
+uint64_t ButtonBit(const InputMapping& mapping, int instance, int code) {
+  return instance == Input::kTouchPadID ? BindingBit(kDefaultButtons, code)
+                                        : BindingBit(mapping.buttons, code);
+}
+
+// 仅补全 SDL 没有映射的常见双摇杆 12 键布局。后续仍由 SDL 产生标准手柄事件，
+// 不同时读取原始按钮和控制器按钮。不能把方向盘、飞行摇杆等设备当作手柄。
+bool MapGenericPad(int index) {
+  const auto type = SDL_JoystickGetDeviceType(index);
+  if (type != SDL_JOYSTICK_TYPE_UNKNOWN &&
+      type != SDL_JOYSTICK_TYPE_GAMECONTROLLER)
+    return false;
+  auto* joystick = SDL_JoystickOpen(index);
+  if (!joystick)
+    return false;
+  const int axes = SDL_JoystickNumAxes(joystick);
+  const int hats = SDL_JoystickNumHats(joystick);
+  const int buttons = SDL_JoystickNumButtons(joystick);
+  const auto guid = SDL_JoystickGetGUID(joystick);
+  SDL_JoystickClose(joystick);
+  if (axes != 4)
+    return false;
+  const char* layout = nullptr;
+  if (buttons == 12 && hats == 1)
+    layout =
+        "x:b0,a:b1,b:b2,y:b3,leftshoulder:b4,rightshoulder:b5,"
+        "lefttrigger:b6,righttrigger:b7,back:b8,start:b9,"
+        "leftstick:b10,rightstick:b11,dpup:h0.1,dpright:h0.2,"
+        "dpdown:h0.4,dpleft:h0.8,";
+#ifdef __ANDROID__
+  // SDL2 Android 将 KEYCODE_BUTTON_1..12 放入按钮 20..31，并将方向帽转为按钮。
+  if (buttons == 32 && hats == 0)
+    layout =
+        "x:b20,a:b21,b:b22,y:b23,leftshoulder:b24,rightshoulder:b25,"
+        "lefttrigger:b26,righttrigger:b27,back:b28,start:b29,"
+        "leftstick:b30,rightstick:b31,dpup:b11,dpright:b14,"
+        "dpdown:b12,dpleft:b13,";
+#endif
+  if (!layout)
+    return false;
+  char id[33];
+  SDL_JoystickGetGUIDString(guid, id, sizeof(id));
+  const auto mapping =
+      std::string(id) + ",*,leftx:a0,lefty:a1,rightx:a2,righty:a3," + layout;
+  return SDL_GameControllerAddMapping(mapping.c_str()) >= 0;
 }
 
 }  // namespace
@@ -86,8 +135,7 @@ Input::Input(const InputMapping* mapping) : map_(InputMapping::Defaults()) {
   previous_events_ = SDL_GameControllerEventState(SDL_QUERY);
   SDL_GameControllerEventState(SDL_ENABLE);
   for (int i = 0, n = SDL_NumJoysticks(); i < n; ++i)
-    if (SDL_IsGameController(i))
-      OpenDevice(i);
+    OpenDevice(i);
 }
 
 // 先关闭所有实例，再恢复 SDL 的全局事件开关。
@@ -111,7 +159,9 @@ SDL_GameController* Input::ControllerForInstance(int instance) const {
 
 // 启动枚举与添加通知可能重复，已存在的实例只保留一份引用。
 void Input::OpenDevice(int index) {
-  if (index < 0 || !SDL_IsGameController(index))
+  if (index < 0 ||
+      ControllerForInstance(SDL_JoystickGetDeviceInstanceID(index)) ||
+      (!SDL_IsGameController(index) && !MapGenericPad(index)))
     return;
   auto* c = SDL_GameControllerOpen(index);
   if (!c) {
@@ -119,10 +169,6 @@ void Input::OpenDevice(int index) {
     return;
   }
   int instance = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c));
-  if (ControllerForInstance(instance)) {
-    SDL_GameControllerClose(c);
-    return;
-  }
   controllers_.push_back({c, instance});
   auto name = SDL_GameControllerName(c);
   message_ = std::string("手柄已连接  ") + (name ? name : "");
@@ -169,6 +215,7 @@ RhythmInput Input::TakeRhythmInput() {
 // 在下一次边沿计算时以此刻的持键为准，不改变现有映射或设备状态。
 void Input::ResetRhythmInput() {
   sampled_down_ = pressed_;
+  rhythm_.touch_pulse = false;
   rhythm_.fresh = rhythm_.released = 0;
   rhythm_.pressed = rhythm_.lifted = 0;
 }
@@ -182,6 +229,8 @@ void Input::UpdateEdges(std::vector<SDL_KeyboardEvent>& out, uint32_t t) {
     axes |= pad.axes;
   }
   const uint16_t now = InputMapping::Lanes(slots) | axes;
+  // 触屏纵轴与同侧面键共用来源。二者交接时仍然按住的 HOLD 不能提前释放。
+  slots |= axes & kMelodyKeys;
   // 将左、右摇杆分别记在两行滑动的第三、第四列。此处是 SDL 适配，
   // 不用手柄实例号或操作系统键码充当来源。旧 16 路的摇杆输出保持不变。
   const uint16_t sticks = ((axes & 0x30u) << 8) | ((axes & 0xc00u) << 4);
@@ -285,16 +334,53 @@ void Input::SetArcadeController(bool enabled,
       message_ = "触摸滑条标定表不可用，仅接受原始轴值";
   }
   // 只收回摇杆，键盘和手柄按钮持有的同一通道仍由 UpdateEdges 合并。
-  for (auto& [_, pad] : held_) {
+  for (auto& [id, pad] : held_) {
+    if (id == kTouchPadID)
+      continue;
     pad.axes = pad.blocked_axes = 0;
     pad.slider = {};
+    pad.tilt = {};
+    pad.navigation = SDLK_UNKNOWN;
   }
   mapping_changed_ = true;
 }
 
+// 每次拨动只移动一项，斜向不连发。记录非导航页的偏转，避免暂停时误选下一项。
+void Input::NavigateStick(const SDL_ControllerAxisEvent& e, bool active,
+                          std::vector<SDL_KeyboardEvent>& out) {
+  auto& pad = held_[e.which];
+  const bool vertical = e.axis == SDL_CONTROLLER_AXIS_LEFTY;
+  if (pad.axes & 0x30u)  // 暂停时仍由左摇杆持有的滑动必须先释放。
+    active = false;
+  auto& tilt = pad.tilt[vertical];
+  const int negative = tilt < 0 ? -10000 : -16000;
+  const int positive = tilt > 0 ? 10000 : 16000;
+  const int next = e.value < negative ? -1 : e.value > positive ? 1 : 0;
+  if (!active)
+    pad.navigation = SDLK_UNKNOWN;
+  if (next == tilt)
+    return;
+  const auto direction = [vertical](int value) {
+    if (vertical)
+      return value < 0 ? SDLK_UP : SDLK_DOWN;
+    return value < 0 ? SDLK_LEFT : SDLK_RIGHT;
+  };
+  if (tilt && pad.navigation == direction(tilt)) {
+    out.push_back(KeyEvent(pad.navigation, false, e.timestamp));
+    pad.navigation = SDLK_UNKNOWN;
+  }
+  tilt = next;
+  if (active && tilt && !pad.tilt[!vertical]) {
+    pad.navigation = direction(tilt);
+    out.push_back(KeyEvent(pad.navigation, true, e.timestamp));
+  }
+}
+
 // 左、右摇杆分别占用 4/5 与 10/11 两对滑动键，触发和回中使用不同的阈值。
-void Input::Stick(const SDL_ControllerAxisEvent& e, bool playing,
+void Input::Stick(const SDL_ControllerAxisEvent& e, InputContext context,
                   std::vector<SDL_KeyboardEvent>& out) {
+  const bool enabled = focused_ && !editor_;
+  const bool playing = enabled && context == InputContext::kPlaying;
   if (e.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ||
       e.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
     const bool right = e.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
@@ -316,12 +402,20 @@ void Input::Stick(const SDL_ControllerAxisEvent& e, bool playing,
   const bool right_stick = e.axis >= SDL_CONTROLLER_AXIS_RIGHTX;
   const bool vertical = e.axis == SDL_CONTROLLER_AXIS_LEFTY ||
                         e.axis == SDL_CONTROLLER_AXIS_RIGHTY;
-  if (vertical && !arcade_)
+  const bool physical = e.which != kTouchPadID;
+  const bool slider = physical && arcade_;
+  if (physical && !slider && !right_stick)
+    NavigateStick(e, enabled && !playing && context != InputContext::kMovie,
+                  out);
+  if (vertical && physical && !slider)
     return;
   auto& pad = held_[e.which];
-  const int lane = right_stick ? 10 : 4;
-  const uint16_t mask = 3u << lane;
-  if (arcade_) {
+  const bool melody = vertical && !physical;
+  const int lane = (right_stick ? 6 : 0) + (melody ? 0 : 4);
+  const uint16_t negative = 1u << lane;
+  const uint16_t positive = negative << (melody ? 2 : 1);
+  const uint16_t mask = negative | positive;
+  if (slider) {
     auto& half = pad.slider[right_stick];
     if (auto* controller = ControllerForInstance(e.which)) {
       // SDL 分两次投递同一报告的 X、Y。查询同一时刻的完整轴对，避免把中间值误判为滑动。
@@ -359,11 +453,12 @@ void Input::Stick(const SDL_ControllerAxisEvent& e, bool playing,
   }
   // 正常暂停保留一直按住的方向。失焦或切页已清空 axes，持续偏转不能重新触发。
   const auto prior = pad.axes | pad.blocked_axes;
-  const int left = (prior & (1u << lane)) ? 6000 : 8000;
-  const int right = (prior & (2u << lane)) ? 6000 : 8000;
-  const uint16_t next = e.value < -left   ? 1u << lane
-                        : e.value > right ? 2u << lane
-                                          : 0;
+  // 触屏斜向可同时产生滑动与旋律。扩大死区，防止水平拨动时轻微的纵向抖动误判。
+  const int engage = physical ? 8000 : 12500;
+  const int release = physical ? 6000 : 9800;
+  const int low = (prior & negative) ? -release : -engage;
+  const int high = (prior & positive) ? release : engage;
+  const uint16_t next = e.value < low ? negative : e.value > high ? positive : 0;
   if (!playing) {
     pad.axes &= ~mask | next;
     pad.blocked_axes = (pad.blocked_axes & ~mask) | (next & ~pad.axes);
@@ -386,7 +481,7 @@ void Input::PadButton(const SDL_ControllerButtonEvent& e, InputContext context,
   auto& shortcut = pad.shortcuts[b];
   // 按下时归演奏所有的键，不能在暂停时借同一按压触发导航。
   if (context == InputContext::kPaused &&
-      (pad.buttons & BindingBit(map_.buttons, int(b) + 1))) {
+      (pad.buttons & ButtonBit(map_, e.which, int(b) + 1))) {
     if (!down)
       PadLane(e.which, int(b) + 1, false, e.timestamp, out);
     return;
@@ -412,7 +507,7 @@ void Input::PadButton(const SDL_ControllerButtonEvent& e, InputContext context,
 // 保留各物理来源持有的槽，组合键抬起不能同时松开仍由单键按住的音符。
 void Input::PadLane(int instance, int code, bool down, uint32_t timestamp,
                     std::vector<SDL_KeyboardEvent>& out) {
-  const auto bit = BindingBit(map_.buttons, code);
+  const auto bit = ButtonBit(map_, instance, code);
   if (!bit)
     return;
   auto& slots = held_[instance].buttons;
@@ -463,7 +558,13 @@ void Input::Key(const SDL_KeyboardEvent& e, InputContext context,
 // 只反馈本设备新按下的演奏通道。摇杆持续偏转、重复包、菜单键和松键都不振动。
 // SDL 不支持振动时仍正常送出按键。强度与 35 ms 时长为本机默认值。
 void Input::Pulse(int instance, uint16_t previous) {
-  if (!vibration_ || !(pressed_ & ~previous))
+  if (!(pressed_ & ~previous))
+    return;
+  if (instance == kTouchPadID) {
+    rhythm_.touch_pulse = true;
+    return;
+  }
+  if (!vibration_)
     return;
   for (const auto& device : controllers_) {
     if (device.instance == instance) {
@@ -492,6 +593,11 @@ std::vector<SDL_KeyboardEvent> Input::Process(const SDL_Event& e,
     OpenDevice(e.cdevice.which);
     return out;
   }
+  // SDL 尚未识别的手柄只会发出 JOYDEVICEADDED。
+  if (e.type == SDL_JOYDEVICEADDED) {
+    OpenDevice(e.jdevice.which);
+    return out;
+  }
   if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
     CloseInstance(e.cdevice.which);
     UpdateEdges(out, e.cdevice.timestamp);
@@ -502,6 +608,7 @@ std::vector<SDL_KeyboardEvent> Input::Process(const SDL_Event& e,
     if (auto it = held_.find(e.cdevice.which); it != held_.end()) {
       it->second.ReleaseLanes();
       it->second.shortcuts.fill(SDLK_UNKNOWN);
+      it->second.navigation = SDLK_UNKNOWN;
       UpdateEdges(out, e.cdevice.timestamp);
     }
     return out;
@@ -523,8 +630,7 @@ std::vector<SDL_KeyboardEvent> Input::Process(const SDL_Event& e,
   }
   const auto previous = pressed_;
   if (e.type == SDL_CONTROLLERAXISMOTION) {
-    Stick(e.caxis, focused_ && !editor_ && context == InputContext::kPlaying,
-          out);
+    Stick(e.caxis, context, out);
     Pulse(e.caxis.which, previous);
     return out;
   }
@@ -575,8 +681,10 @@ void Input::ReleaseLanes(std::vector<SDL_KeyboardEvent>& out,
 
 // 失焦或编辑期间可能收不到配对的松键，恢复后允许下一次导航按下。
 void Input::ClearShortcuts() {
-  for (auto& [_, pad] : held_)
+  for (auto& [_, pad] : held_) {
     pad.shortcuts.fill(SDLK_UNKNOWN);
+    pad.navigation = SDLK_UNKNOWN;
+  }
 }
 
 // 外部直接重置时没有触发事件，使用当前 SDL 毫秒时钟生成松键。
@@ -627,8 +735,9 @@ void Input::SetMapping(const InputMapping& next) {
       if (normalized.keys[i] != map_.keys[i])
         keyboard_ &= ~(uint64_t{1} << i);
       if (normalized.buttons[i] != map_.buttons[i])
-        for (auto& [_, pad] : held_)
-          pad.buttons &= ~(uint64_t{1} << i);
+        for (auto& [id, pad] : held_)
+          if (id != kTouchPadID)
+            pad.buttons &= ~(uint64_t{1} << i);
     }
     mapping_changed_ = true;
   }

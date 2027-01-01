@@ -66,7 +66,9 @@
 - [x] 用 SDLActivity、SDL2 和 bgfx（OpenGL ES）接入 Android 原生窗口，以 C++ ImGui 触控曲库替换临时 Kotlin 界面
 - [x] 实机验证 Android 触控曲库、系统选目录返回和前后台切换后的画面恢复
 - [x] 在 Android 复用 Library、RomMenu 和完整 3D 渲染器，真机验证 PV001 和 PV600 的实时演出、歌词与 OGG 音频
-- [ ] 适配 Android 节奏演奏触控、VP9 视频层和后台恢复播放进度
+- [x] Android 复用桌面 VP9 解码与视频合成，实机检查纯视频、3D 视频背景和切镜定位
+- [x] Android 触屏全向双摇杆与多点按键接入 SDL 判定，支持可选的手机振动反馈，验证手机练习和 macOS 虚拟手柄的导航、演奏、热插拔
+- [ ] 验证更多实体手柄布局，适配 Android 后台恢复播放进度
 - [x] 移除 CPK 读取器及校验工具的 Windows CNG 依赖，CMake 锁定 Mbed TLS 3.6.8，校验离线构建和安装许可
 - [x] 增加无需 ROM 的 CPK 分页回归，检查尾页、非顺序读取和错误恢复，Linux 核心 65/65、解包 ROM 7/7
 - [x] [核对 Windows 和 Ubuntu 的原始四包](docs/cross-platform.md#验证进度)，17,726 个成员、59,984 次定位和 18 组语言及 DLC 路由均与历史结果一致

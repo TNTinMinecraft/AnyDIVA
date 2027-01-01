@@ -279,6 +279,7 @@ class Library {
   }
 
   bool ControllerVibration() const { return rhythm_display_.vibration; }
+  bool TouchVibration() const { return rhythm_display_.touch_vibration; }
 
   /// 街机控制器只切换输入解释，不改变键盘绑定。
   bool ArcadeController() const { return rhythm_display_.arcade_controller; }

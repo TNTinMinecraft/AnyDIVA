@@ -64,7 +64,7 @@ target_sources(diva_desktop PRIVATE
   pipeline/scene.cc pipeline/face_meter.cc pipeline/shadows.cc pipeline/materials.cc pipeline/geometry.cc pipeline/video.cc
   pipeline/effects.cc pipeline/lens.cc pipeline/post.cc pipeline/inspection.cc
   media/media.cc media/menu_audio.cc media/hitsound.cc
-  app/arcade_slider.cc app/input.cc
+  app/arcade_slider.cc app/input.cc app/touch_pad.cc
   menu/rom_menu.cc menu/rom_menu_art.cc menu/rom_menu_input.cc menu/loading.cc
   menu/rom_menu_options.cc menu/option_menu.cc menu/key_assignment.cc
   pipeline/window_settings.cc media/audio_output.cc

@@ -4,6 +4,10 @@ if(CMAKE_SCRIPT_MODE_FILE)
   option(ANYDIVA_DESKTOP "Also prefetch desktop sources" ON)
   option(ANYDIVA_DESKTOP_PROBE_ONLY "Only prefetch SDL2 and bgfx" OFF)
   option(ANYDIVA_PREFETCH_UCRT64 "Include the MinGW UCRT64 libvpx package" ${WIN32})
+  option(ANYDIVA_PREFETCH_ANDROID "Include sources for the Android player" OFF)
+  if(ANYDIVA_PREFETCH_ANDROID)
+    set(ANYDIVA_DESKTOP ON)
+  endif()
 else()
   include(FetchContent)
 endif()
@@ -98,6 +102,11 @@ anydiva_github(imgui ocornut/imgui v1.91.9b
   8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb)
 anydiva_github(stb nothings/stb f0569113c93ad095470c54bf34a17b36646bbbb5
   4d05c96640ae3a8cbdafdad8d344b50ce610802f78aee80154acdb8e266282e0)
+
+if(ANDROID OR ANYDIVA_PREFETCH_ANDROID)
+  anydiva_github(vpxsrc webmproject/libvpx refs/tags/v1.16.0
+    7a479a3c66b9f5d5542a4c6a1b7d3768a983b1e5c14c60a9396edc9b649e015c)
+endif()
 
 if(NOT CMAKE_SCRIPT_MODE_FILE OR ANYDIVA_PREFETCH_UCRT64)
   anydiva_archive(libvpx.tar.zst

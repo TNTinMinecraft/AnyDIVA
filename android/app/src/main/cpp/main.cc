@@ -4,7 +4,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <memory>
 #include <stdexcept>
+#include <string_view>
 
 #include <SDL.h>
 #include <imgui.h>
@@ -43,6 +45,7 @@ class Fonts {
       builder.AddText(item.label.data());
     // 菜单中超出 ImGui 常用中日文字表的字形。
     builder.AddText("兩圖屏帧廓恤扳橱渲溯滾畫變踝躯轴辑钮顏频骼體·…★←→↑↓↔");
+    builder.AddText("虚拟手柄振动△○×□");
     builder.AddText(kMounting);
     builder.AddText(notice);
     for (const auto& song : rom.songs) {
@@ -93,7 +96,26 @@ class Fonts {
   ImVector<ImWchar> ranges_;
 };
 
+// 固定版本 SDL2 的 Android 后端将手机马达和外接手柄一起枚举，不能默认选第一个。
+SDL_Haptic* PhoneMotor() {
+  if (SDL_InitSubSystem(SDL_INIT_HAPTIC) != 0)
+    return nullptr;
+  for (int i = 0; i < SDL_NumHaptics(); ++i) {
+    const auto* name = SDL_HapticName(i);
+    if (!name || std::string_view(name) != "VIBRATOR_SERVICE")
+      continue;
+    if (auto* motor = SDL_HapticOpen(i)) {
+      if (SDL_HapticRumbleInit(motor) == 0)
+        return motor;
+      SDL_HapticClose(motor);
+    }
+  }
+  return nullptr;
+}
+
 void Run(SDL_Window* window, int argc, char** argv) {
+  std::unique_ptr<SDL_Haptic, decltype(&SDL_HapticClose)> motor(
+      PhoneMotor(), SDL_HapticClose);
   const char* data = SDL_AndroidGetInternalStoragePath();
   if (!data)
     throw std::runtime_error(SDL_GetError());
@@ -177,6 +199,17 @@ void Run(SDL_Window* window, int argc, char** argv) {
       o.backend = "gles";
       o.clean = true;
       o.touch_scale = scale;
+      if (motor) {
+        // 斜推时两轴可能跨帧先后越过死区。仅合并马达反馈，保留全部判定事件。
+        constexpr Uint32 kPulseGapMs = 40;
+        o.touch_feedback = [device = motor.get(),
+                            last = SDL_GetTicks() - kPulseGapMs]() mutable {
+          const Uint32 now = SDL_GetTicks();
+          if (now - last >= kPulseGapMs &&
+              SDL_HapticRumblePlay(device, .55f, 18) == 0)
+            last = now;
+        };
+      }
       o.pick_directory = PickDirectory;
       mount = std::async(std::launch::async, LoadCatalog, o.assets.language,
                          o.assets.dlc);
@@ -278,6 +311,7 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc,
   SDL_SetHint(SDL_HINT_VIDEO_EXTERNAL_CONTEXT, "1");
   SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+  SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
   SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
   SDL_SetHint(SDL_HINT_RETURN_KEY_HIDES_IME, "1");
   SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");

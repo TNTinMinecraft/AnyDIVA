@@ -1,9 +1,7 @@
 #include "media/media.h"
 
-#ifndef ANYDIVA_NO_VPX
 #include <vpx/vp8dx.h>
 #include <vpx/vpx_decoder.h>
-#endif
 
 #include <SDL.h>
 
@@ -441,21 +439,6 @@ void Audio::Pause(bool value) {
   playing_ = !value;
 }
 
-#ifdef ANYDIVA_NO_VPX
-// 仅预录的 USM 视频层依赖 libvpx。让调用方按现有逻辑处理不可用的视频层，
-// 保留实时 3D 演出、菜单和 OGG 音轨。
-struct Movie::Stream {};
-
-Movie::Movie(const fs::path&, bool i420) : planar_(i420) {
-  throw std::runtime_error("当前版本不支持 VP9 视频");
-}
-
-Movie::~Movie() = default;
-
-bool Movie::Sample(double, bool, double) {
-  return false;
-}
-#else
 // IVF 帧长度、帧率分子分母和时间戳分量均按小端序读取。
 static uint32_t Le32(const uint8_t* p) {
   return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24;
@@ -886,5 +869,4 @@ bool Movie::Sample(double seconds, bool wait, double cut_delay) {
     ++frame;
   return !pixels.empty();
 }
-#endif  // ANYDIVA_NO_VPX
 }  // namespace anydiva

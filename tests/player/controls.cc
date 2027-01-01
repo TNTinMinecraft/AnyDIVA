@@ -368,6 +368,45 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
   require(!play.audio->Paused() &&
               std::abs(play.audio->Time() + play.game->chart.music_start) < .1,
           "Retry did not return to DSC zero");
+  // 重试后改用 SDL 手柄。按整个判定组采样，确认虚拟键能进入真实谱面和暂停菜单。
+  std::vector<SDL_KeyboardEvent> ignored;
+  controls.ReleaseAll(ignored);
+  auto pad = [&](SDL_GameControllerButton button, bool pressed) {
+    SDL_Event event{};
+    event.type = pressed ? SDL_CONTROLLERBUTTONDOWN : SDL_CONTROLLERBUTTONUP;
+    event.cbutton.which = 42;
+    event.cbutton.timestamp = SDL_GetTicks();
+    event.cbutton.button = button;
+    event.cbutton.state = pressed ? SDL_PRESSED : SDL_RELEASED;
+    for (auto& e : controls.Process(event, LiveContext(&play, library)))
+      play.LiveEvent(e, renderer, library);
+  };
+  constexpr SDL_GameControllerButton buttons[]{
+      SDL_CONTROLLER_BUTTON_Y,
+      SDL_CONTROLLER_BUTTON_B,
+      SDL_CONTROLLER_BUTTON_A,
+      SDL_CONTROLLER_BUTTON_X,
+      SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+      SDL_CONTROLLER_BUTTON_RIGHTSHOULDER};
+  const auto& group = play.game->chart.groups.front();
+  play.audio->Seek(group.hit + .02);
+  for (int i = 0; i < 6; ++i)
+    if (group.Mask() & (1 << i))
+      pad(buttons[i], true);
+  play.QueueRhythm(controls.TakeRhythmInput());
+  play.Tick(scores);
+  require(play.game->next == 1 && play.game->counts[0] == 1,
+          "Controller did not hit the first practice chord");
+  pad(SDL_CONTROLLER_BUTTON_START, true);
+  pad(SDL_CONTROLLER_BUTTON_START, false);
+  require(play.audio->Paused(), "Controller pause");
+  for (auto button : buttons)
+    pad(button, false);
+  require(!controls.TakeRhythmInput().down, "Stuck controller after pause");
+  pad(SDL_CONTROLLER_BUTTON_START, true);
+  pad(SDL_CONTROLLER_BUTTON_START, false);
+  require(!play.audio->Paused(), "Controller resume");
+  std::cout << "SDL controller practice chord, pause and resume passed\n";
   play.audio->Seek(play.audio->Duration());
   play.Tick(scores);
   require(play.finished && !play.new_best,

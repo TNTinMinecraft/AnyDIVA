@@ -33,6 +33,7 @@ struct RhythmDisplay {
   int clear_marks{};     ///< 达成率条标记。0 全部，1 仅 GREAT，2 仅 EXCELLENT。
   int rhythm_icons{};    ///< 原版的 13 种旋律图标组合，不改变轨道或按键绑定。
   bool vibration{true};  ///< 仅在手柄产生演奏按下沿时触发振动。
+  bool touch_vibration{};    ///< 手机触屏振动与手柄马达独立开关。
   bool arcade_controller{};  ///< 把手柄双摇杆作为街机控制器的触摸滑条输入。
   int arcade_offset{};       ///< 街机控制器专用判定补偿，单位为毫秒。
   bool sing_on_miss{true};   ///< 失误时保留歌声。无独立人声时始终保留整曲。

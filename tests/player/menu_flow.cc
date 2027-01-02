@@ -5,7 +5,6 @@
 #include <iterator>
 #include <utility>
 
-#include <imgui_impl_sdl2.h>
 #include <imgui_internal.h>
 
 #include "app/input.h"
@@ -13,6 +12,7 @@
 #include "gameplay/hud_rom.h"
 #include "gameplay/progression.h"
 #include "gameplay/rhythm.h"
+#include "input_events.h"
 #include "pipeline/pipeline.h"
 #include "player/capture.h"
 #include "player/checks.h"
@@ -37,10 +37,10 @@ void CheckDebugPages(Show& show, Renderer& renderer, Library& library,
   if (!show.debug)
     press(SDLK_F1);
   if (show.controls)
-    press(SDLK_h);
+    press(SDLK_H);
   const int initial = show.playback.tab;
   for (int i = 0; i < initial; ++i)
-    press(SDLK_F4, KMOD_SHIFT);
+    press(SDLK_F4, SDL_KMOD_SHIFT);
   auto visible = [](const char* name) {
     auto* window = ImGui::FindWindowByName(name);
     return window && window->Active && !window->Collapsed;
@@ -50,7 +50,7 @@ void CheckDebugPages(Show& show, Renderer& renderer, Library& library,
       press(SDLK_F4);
     show.playback.rig.SetPreset(i == 1 || i == 10);
     if (i == 13)
-      press(SDLK_F12, KMOD_CTRL);
+      press(SDLK_F12, SDL_KMOD_CTRL);
     shot("debug-" + std::to_string(i), show.audio->Time());
     Require(visible("###PlaybackDebug") && !library.Casting() &&
                 show.playback.tab == i,
@@ -64,7 +64,7 @@ void CheckDebugPages(Show& show, Renderer& renderer, Library& library,
   shot("mv-quality", show.audio->Time());
   press(SDLK_F4);
   Require(show.playback.tab == 0, "Last page did not wrap to playback");
-  press(SDLK_F4, KMOD_SHIFT);
+  press(SDLK_F4, SDL_KMOD_SHIFT);
   Require(show.playback.tab == 13, "Shift-F4 did not wrap to render");
 
   // 看板独立于调试窗口和 F7，原有放大镜与 F12 叠加仍各自受控。
@@ -88,19 +88,19 @@ void CheckDebugPages(Show& show, Renderer& renderer, Library& library,
   tool_frame();
   Require(visible("###DebugOverlay") && !visible(zoom), "F12 under hidden F7");
   press(SDLK_F12);
-  press(SDLK_F12, KMOD_CTRL);
+  press(SDLK_F12, SDL_KMOD_CTRL);
   tool_frame();
   Require(!visible("###DebugOverlay") && visible(zoom),
           "Ctrl-F12 under hidden F7");
-  press(SDLK_F12, KMOD_CTRL);
+  press(SDLK_F12, SDL_KMOD_CTRL);
   press(SDLK_F7);
-  press(SDLK_h);
-  press(SDLK_F1, KMOD_CTRL);
+  press(SDLK_H);
+  press(SDLK_F1, SDL_KMOD_CTRL);
   Require(show.debug && show.playback.tab == 8, "Ctrl-F1 overlay tab");
   press(SDLK_1);
   Require(show.playback.draw_stage, "Layer key leaked into another debug tab");
   for (int i = 0; i < 4; ++i)
-    press(SDLK_F4, KMOD_SHIFT);
+    press(SDLK_F4, SDL_KMOD_SHIFT);
   Require(show.playback.tab == 4, "Layers tab unavailable");
   press(SDLK_F9);
   press(SDLK_F12);
@@ -160,7 +160,7 @@ static void CheckMenuAnimations(const Rom& rom, const Options& opts,
   sample(24, "songs-next", "songs");
   // 遍历所有排序模式，保留同一首歌。额外检查两套难度相关页签的选中态。
   for (const auto* order : {"kana", "artist", "bpm", "stars", "grade", "id"}) {
-    press(SDLK_f);
+    press(SDLK_F);
     sample(24, std::string("songs-sort-") + order, "songs");
   }
   press(SDLK_RETURN);
@@ -312,7 +312,7 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
   const auto* selected = rom.Find(opts.pv);
   if (selected && !selected->cast.empty() && !selected->MusicOnly() &&
       !selected->AnimationOnly()) {
-    key(SDLK_r);
+    key(SDLK_R);
     Require(library.MenuPage() == "custom", "Missing ROM customization");
     // 至少绘制一次才能提交新请求，不能误用上一个造型的就绪标志。
     auto wait_for_preview = [&] {
@@ -375,11 +375,11 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
         key(SDLK_ESCAPE);
         wait_for_preview();
         const int before = library.CustomVp();
-        key(SDLK_t);
+        key(SDLK_T);
         custom_shot("custom-owned");
-        key(SDLK_t);
+        key(SDLK_T);
         custom_shot("custom-unowned");
-        key(SDLK_b);
+        key(SDLK_B);
         custom_shot("custom-price");
         key(SDLK_ESCAPE);
         Require(before == library.CustomVp(), "Cancelled purchase changed VP");
@@ -390,7 +390,7 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
     // 客串角色可能没有 T 恤模板，只有进入真实画布后才能继续发翻面与试穿按键。
     key(SDLK_RETURN);
     custom_shot("custom-designs");
-    key(SDLK_x);
+    key(SDLK_X);
     if (library.ShirtEditorActive()) {
       custom_shot("custom-front");
       // 系统关闭时，干净的画布须让出前景层，撤销关闭后才能继续收取鼠标。
@@ -407,16 +407,16 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
       key(SDLK_HOME);
       key(SDLK_TAB);
       custom_shot("custom-back");
-      key(SDLK_c);
+      key(SDLK_C);
       custom_shot("custom-colors");
       key(SDLK_ESCAPE);
-      key(SDLK_p);
+      key(SDLK_P);
       wait_for_preview();
       custom_shot("custom-fitting");
-      key(SDLK_e);
+      key(SDLK_E);
       wait_for_preview();
       custom_shot("custom-model");
-      key(SDLK_q);
+      key(SDLK_Q);
       wait_for_preview();
       custom_shot("custom-model-return");
       key(SDLK_ESCAPE);
@@ -429,7 +429,7 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
       key(SDLK_ESCAPE);
       Require(!library.quit && library.ShirtEditorActive(),
               "Cancel dropped the working design");
-      key(SDLK_z);
+      key(SDLK_Z);
       key(SDLK_ESCAPE);
       Require(!library.ShirtEditorActive(), "Editor did not return to designs");
       key(SDLK_ESCAPE);
@@ -440,7 +440,7 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
     capture("custom-sounds", [&] { library.Draw(renderer); });
     key(SDLK_RETURN);
     key(SDLK_DOWN);
-    key(SDLK_t);
+    key(SDLK_T);
     capture("custom-listen", [&] { library.Draw(renderer); });
     key(SDLK_ESCAPE);
     key(SDLK_ESCAPE);
@@ -472,8 +472,8 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
   page("songs");
   uint64_t seq = 0;
   for (auto [choice, mode] :
-       {std::pair{SDLK_t, Mode::kPractice}, std::pair{SDLK_v, Mode::kMovie},
-        std::pair{SDLK_g, Mode::kRhythm}}) {
+       {std::pair{SDLK_T, Mode::kPractice}, std::pair{SDLK_V, Mode::kMovie},
+        std::pair{SDLK_G, Mode::kRhythm}}) {
     key(SDLK_RETURN);
     key(choice);
     key(SDLK_RETURN);
@@ -589,13 +589,8 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
               "Launch gate did not close");
       Require(show->audio->Paused() == lost_focus, "Launch pause policy");
       staged.reset();
-      auto press = [&](SDL_Keycode code, Uint16 mods = 0) {
-        SDL_KeyboardEvent e{};
-        e.type = SDL_KEYDOWN;
-        e.keysym.sym = code;
-        e.keysym.mod = mods;
-        e.timestamp = SDL_GetTicks();
-        show->LiveEvent(e, renderer, library);
+      auto press = [&](SDL_Keycode code, SDL_Keymod mods = SDL_KMOD_NONE) {
+        show->LiveEvent(test_input::Key(code, true, mods), renderer, library);
       };
       auto shot = [&](std::string name, double t) {
         if (name == "debug-13")
@@ -724,7 +719,7 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
                 "Clean replay did not reach a read-only perfect result");
         shot("rhythm-perfect", show->audio->Time());
         CheckRankResult(rom, *show, renderer, scores, press, shot);
-        press(SDLK_r);
+        press(SDLK_R);
         TestRestart(show, renderer, &library);
         Require(!show->finished && !show->game->score &&
                     std::abs(show->audio->Time() +
@@ -794,11 +789,11 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
       option_frame("options-top");
       key(SDLK_RETURN);
       option_frame("menu-settings");
-      key(SDLK_r);
+      key(SDLK_R);
       option_frame("options-sound-reset");
-      key(SDLK_y);
+      key(SDLK_Y);
       option_frame("options-sound-keep");
-      key(SDLK_n);
+      key(SDLK_N);
       key(SDLK_ESCAPE);
       key(SDLK_DOWN);
       key(SDLK_RETURN);
@@ -807,7 +802,7 @@ void TestMenuFlow(const Rom& rom, const Options& opts, Renderer& renderer,
       key(SDLK_RIGHT);
       key(SDLK_ESCAPE);
       option_frame("options-discard");
-      key(SDLK_y);
+      key(SDLK_Y);
       key(SDLK_DOWN);
       key(SDLK_RETURN);
       option_frame("options-graphics");

@@ -3,7 +3,7 @@
 #include <vpx/vp8dx.h>
 #include <vpx/vpx_decoder.h>
 
-#include <SDL.h>
+#include <SDL3/SDL_events.h>
 
 #include "effects/effects.h"
 #include "media/audio_clock.h"
@@ -29,6 +29,21 @@
 namespace anydiva {
 
 namespace {
+// 回调已持有流锁。主线程只在访问共享混音数据时加锁，不能持锁暂停或销毁设备。
+struct StreamLock {
+  SDL_AudioStream* stream;
+
+  explicit StreamLock(SDL_AudioStream* value) : stream(value) {
+    if (stream)
+      SDL_LockAudioStream(stream);
+  }
+
+  ~StreamLock() {
+    if (stream)
+      SDL_UnlockAudioStream(stream);
+  }
+};
+
 // ROM 的四声道 Vorbis 通常为前一对伴奏、后一对人声，但有的版本只含完整母带。
 // 按秒比较两组声道能量，要求伴奏单独响的时段多于反向，并确实有第二组信号。
 // 此判断只做保守回退，不能用声道数或曲名断言任意文件都分离了人声。
@@ -149,6 +164,26 @@ std::vector<int16_t> DecodeOgg(const fs::path& path, int& rate,
 }
 }  // namespace
 
+// 加载期间也可能插拔设备。事件线程只置标志，音频接口留给播放线程调用。
+// 监听存续期间 device_ 固定，销毁前先注销。默认路由迁移保留逻辑 ID。
+struct Audio::OutputWatch {
+  static bool SDLCALL Notify(void* data, SDL_Event* event) noexcept {
+    if (event->type != SDL_EVENT_AUDIO_DEVICE_REMOVED &&
+        event->type != SDL_EVENT_AUDIO_DEVICE_ADDED &&
+        event->type != SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED)
+      return true;
+    if (event->adevice.recording)
+      return true;
+    auto& audio = *static_cast<Audio*>(data);
+    if (event->type == SDL_EVENT_AUDIO_DEVICE_REMOVED &&
+        event->adevice.which == audio.device_)
+      audio.disconnected_.store(true, std::memory_order_relaxed);
+    // 两个物理设备的格式可以相同而缓冲长度不同，默认输出迁移时重查一次。
+    audio.format_changed_.store(true, std::memory_order_relaxed);
+    return true;
+  }
+};
+
 // 所有可能取消的解码工作先于设备初始化，构造失败时也不会遗留下已打开的设备。
 Audio::Audio(const fs::path& path, bool silent, const std::atomic_bool* cancel,
              double minimum_seconds, bool split_vocals) {
@@ -164,36 +199,56 @@ Audio::Audio(const fs::path& path, bool silent, const std::atomic_bool* cancel,
     if (HasBacking())
       backing_.resize(pcm_.size(), 0);
   }
-  if (!silent &&
-      (SDL_WasInit(SDL_INIT_AUDIO) || SDL_InitSubSystem(SDL_INIT_AUDIO) == 0)) {
-    SDL_AudioSpec spec{};
-    spec.freq = rate_;
-    spec.format = AUDIO_S16SYS;
-    spec.channels = 2;
-    spec.samples = kAudioBlockFrames;
-    if (HasBacking()) {
-      spec.userdata = this;
-      spec.callback = [](void* self, Uint8* data, int bytes) {
-        if (bytes > 0)
-          static_cast<Audio*>(self)->RenderSong(
-              {reinterpret_cast<int16_t*>(data),
-               size_t(bytes) / sizeof(int16_t)});
-      };
+  if (!silent && EnsureAudioOutput()) {
+    SDL_AudioStreamCallback render = nullptr;
+    if (HasBacking())
+      render = FeedStereo<Audio, &Audio::RenderSong>;
+    stream_ = OpenAudioOutput(rate_, render, this);
+    if (stream_) {
+      device_ = SDL_GetAudioStreamDevice(stream_);
+      SDL_AddEventWatch(OutputWatch::Notify, this);
+      OutputTiming();
     }
-    device_ = OpenAudioOutput(spec);
   }
   try {
     Seek(0);
   } catch (...) {
-    if (device_)
-      SDL_CloseAudioDevice(device_);
+    CloseOutput();
     throw;
   }
 }
 
 Audio::~Audio() {
-  if (device_)
-    SDL_CloseAudioDevice(device_);
+  CloseOutput();
+}
+
+bool Audio::DeviceAvailable() const noexcept {
+  return device_ && !disconnected_.load(std::memory_order_relaxed) &&
+         SDL_GetAudioStreamDevice(stream_) == device_;
+}
+
+AudioOutputTiming Audio::OutputTiming() const noexcept {
+  if (!device_)
+    return ResolveAudioTiming(rate_);
+  if (format_changed_.load(std::memory_order_relaxed)) {
+    format_changed_.store(false, std::memory_order_relaxed);
+    SDL_AudioSpec spec{};
+    int frames{};
+    AudioOutputTiming measured;
+    if (SDL_GetAudioDeviceFormat(device_, &spec, &frames))
+      measured = {spec.freq, frames};
+    output_timing_ = ResolveAudioTiming(rate_, measured);
+  }
+  return output_timing_;
+}
+
+void Audio::CloseOutput() noexcept {
+  if (!stream_)
+    return;
+  SDL_RemoveEventWatch(OutputWatch::Notify, this);
+  SDL_DestroyAudioStream(stream_);
+  stream_ = nullptr;
+  device_ = 0;
 }
 
 // 回调拥有 vocal_gain_，Seek 先暂停设备再重置。交叉淡化只作用于两份混音的差值，
@@ -202,6 +257,7 @@ void Audio::RenderSong(std::span<int16_t> output) noexcept {
   const bool enabled = singing_.load(std::memory_order_relaxed);
   const float step = 1.f / (.005f * rate_);
   int64_t cursor = rendered_frame_.load(std::memory_order_relaxed);
+  const auto submitted = cursor + static_cast<int64_t>(output.size() / 2);
   const auto end = static_cast<int64_t>(pcm_.size() / 2);
   std::fill(output.begin(), output.end(), int16_t{0});
   for (size_t i = 0; i + 1 < output.size() && cursor < end; i += 2, ++cursor) {
@@ -216,7 +272,8 @@ void Audio::RenderSong(std::span<int16_t> output) noexcept {
       output[i + side] = static_cast<int16_t>(std::nearbyint(mixed * volume_));
     }
   }
-  rendered_frame_.store(cursor, std::memory_order_relaxed);
+  // 计入曲尾补零，DeviceCursor 再扣除整条流的待播量并截到最后一个真实样本。
+  rendered_frame_.store(submitted, std::memory_order_relaxed);
 }
 
 bool Audio::DeviceRemoved(uint32_t id) noexcept {
@@ -224,10 +281,8 @@ bool Audio::DeviceRemoved(uint32_t id) noexcept {
     return false;
   // 关闭后 SDL 报告零字节，容易误判为曲终。先保存时刻，再交给单调时钟接续。
   origin_ = paused_time_ = Time();
-  const auto old = device_;
-  device_ = 0;
   start_ = Clock::now();
-  SDL_CloseAudioDevice(old);
+  CloseOutput();
   return true;
 }
 
@@ -236,61 +291,58 @@ int Audio::MixEffects(const Song& song, const ChartTimeline& timeline,
   if (mixed_)
     return 0;
 
-  // 预混通常在后台加载、设备未启动时完成。运行中重混必须排除回调读写竞争。
-  struct DeviceLock {
-    uint32_t id;
-
-    explicit DeviceLock(uint32_t device) : id(device) {
-      if (id)
-        SDL_LockAudioDevice(id);
-    }
-
-    ~DeviceLock() {
-      if (id)
-        SDL_UnlockAudioDevice(id);
-    }
-  } lock(HasBacking() ? device_ : 0);
-
-  int count = effects.MixSounds(song, timeline, pcm_, rate_);
-  if (count) {
-    if (HasBacking())
+  // 普通轨道队列借用 PCM，分轨回调也读取同一缓冲区。两条路径均受流锁保护。
+  int count;
+  {
+    StreamLock lock(stream_);
+    count = effects.MixSounds(song, timeline, pcm_, rate_);
+    if (count && HasBacking())
       effects.MixSounds(song, timeline, backing_, rate_);
+  }
+  if (count) {
     mixed_ = true;
-    // SDL 在排队时已复制数据，即使处于暂停状态也要重新提交混音后的样本。
-    if (device_ && !HasBacking())
+    // 运行中预混时重置已转换的重采样边界，初始暂停时原队列直接读到新样本。
+    if (playing_ && device_ && !HasBacking())
       Seek(Time());
   }
   return count;
 }
 
-// SDL 已复制当前播放队列，交换 CPU 缓冲区不会改变设备内存。检查完全部前置条件再提交。
+// 交换缓冲区后旧数据仍由备用音轨持有。返回前刷新引用，不能让 SDL 借用已释放的内存。
 bool Audio::SwitchMix(Audio& standby) noexcept {
   if (&standby == this || standby.device_ || standby.playing_ ||
       rate_ != standby.rate_ || pcm_.size() != standby.pcm_.size() ||
       backing_.size() != standby.backing_.size())
     return false;
-  const bool lock = device_ && HasBacking();
-  if (lock)
-    SDL_LockAudioDevice(device_);
-  pcm_.swap(standby.pcm_);
-  backing_.swap(standby.backing_);
-  std::swap(mixed_, standby.mixed_);
-  if (lock)
-    SDL_UnlockAudioDevice(device_);
+  {
+    StreamLock lock(stream_);
+    pcm_.swap(standby.pcm_);
+    backing_.swap(standby.backing_);
+    std::swap(mixed_, standby.mixed_);
+  }
   if (!HasBacking())
     RefreshQueue();
+  else if (stream_ && !DeviceAvailable())
+    DeviceRemoved(device_);
   return true;
 }
 
 // 以剩余字节数反推音轨进度。每个立体声帧占四字节，队列可包含曲首前的静音。
 double Audio::DeviceCursor() const {
-  return HasBacking()
-             ? double(rendered_frame_.load(std::memory_order_relaxed)) / rate_
-             : Duration() - SDL_GetQueuedAudioSize(device_) / (4.0 * rate_);
+  // SDL_GetAudioStreamQueued 按转换前的输入字节计数。分轨回调可能已预填
+  // 少量重采样数据，需在同一把锁下读取生成帧数和未消费字节数。
+  StreamLock lock(HasBacking() ? stream_ : nullptr);
+  const int queued = SDL_GetAudioStreamQueued(stream_);
+  if (queued < 0)
+    return last_cursor_;
+  const auto end = static_cast<int64_t>(pcm_.size() / 2);
+  const auto frames =
+      HasBacking() ? rendered_frame_.load(std::memory_order_relaxed) : end;
+  return ConsumedAudioTime(frames, queued, end, rate_);
 }
 
 double Audio::OutputPosition() const {
-  if (!device_ || SDL_GetAudioDeviceStatus(device_) == SDL_AUDIO_STOPPED)
+  if (!DeviceAvailable())
     throw std::runtime_error("Sync trace lost its audio output device");
   return DeviceCursor();
 }
@@ -299,7 +351,7 @@ double Audio::Cursor() const {
   if (device_) {
     auto now = Clock::now();
     // 设备已停止但主线程尚未处理移除事件时，从最近一次有效采样点推算。
-    if (SDL_GetAudioDeviceStatus(device_) == SDL_AUDIO_STOPPED)
+    if (!DeviceAvailable())
       return std::min(
           Duration(),
           last_cursor_ +
@@ -310,7 +362,7 @@ double Audio::Cursor() const {
     // Seek() 保留精确秒数，队列却只能从整采样帧开始。第一帧尚未消耗时，不能退回前一视频帧。
     // 显式回跳会重新设置 last_cursor_，只在同一次连续播放中限制时钟单调递增。
     last_cursor_ = EstimateAudioCursor(last_cursor_, DeviceCursor(), elapsed,
-                                       Duration(), rate_);
+                                       Duration(), rate_, OutputTiming());
     return last_cursor_;
   }
   return std::min(
@@ -322,27 +374,12 @@ double Audio::Time() const {
   return playing_ ? Cursor() : paused_time_;
 }
 
-// 输入长度为左右声道的样本总数，SDL 接收字节数。只缩放临时块，避免反复衰减原样本。
+// 输入是持续有效的整曲 PCM 或静态静音块。定位和分支切换只更换引用，免去整轨复制。
 void Audio::Queue(std::span<const int16_t> samples) const {
-  if (samples.empty())
-    return;
-  if (volume_ == 1.f) {
-    if (SDL_QueueAudio(device_, samples.data(),
-                       uint32_t(samples.size_bytes())) < 0)
-      throw std::runtime_error(SDL_GetError());
-    return;
-  }
-  std::array<int16_t, 16384> scaled{};
-  while (!samples.empty()) {
-    const auto count = std::min(scaled.size(), samples.size());
-    if (volume_ > 0)
-      for (size_t i = 0; i < count; ++i)
-        scaled[i] = static_cast<int16_t>(std::nearbyint(samples[i] * volume_));
-    if (SDL_QueueAudio(device_, scaled.data(),
-                       uint32_t(count * sizeof(int16_t))) < 0)
-      throw std::runtime_error(SDL_GetError());
-    samples = samples.subspan(count);
-  }
+  if (!samples.empty() &&
+      !SDL_PutAudioStreamDataNoCopy(
+          stream_, samples.data(), int(samples.size_bytes()), nullptr, nullptr))
+    throw std::runtime_error(SDL_GetError());
 }
 
 // 先暂停并清空旧队列。按整帧取最近位置，负秒数补静音，使倒计时和歌曲共用同一时钟。
@@ -352,21 +389,17 @@ void Audio::Seek(double t) {
   origin_ = paused_time_ = std::clamp(t, -30., Duration());
   last_cursor_ = origin_;
   last_tick_ = Clock::now();
+  if (stream_ && (!DeviceAvailable() || !SDL_PauseAudioStreamDevice(stream_)))
+    CloseOutput();
+  // 清除旧的输入、重采样历史和分轨回调预填的数据。
+  if (stream_ && !SDL_ClearAudioStream(stream_))
+    throw std::runtime_error(SDL_GetError());
   if (HasBacking()) {
-    if (device_)
-      SDL_PauseAudioDevice(device_, 1);
     rendered_frame_.store(std::llround(origin_ * rate_),
                           std::memory_order_relaxed);
     SetSinging(true);
     vocal_gain_ = 1.f;
-    if (playing_ && device_)
-      SDL_PauseAudioDevice(device_, 0);
-    start_ = last_tick_ = Clock::now();
-    return;
-  }
-  if (device_) {
-    SDL_PauseAudioDevice(device_, 1);
-    SDL_ClearQueuedAudio(device_);
+  } else if (stream_) {
     if (origin_ < 0) {
       // 重试可能在倒计时中切回普通分支，用固定零块补齐静音，避免为负时间单独分配缓冲区。
       static constexpr std::array<int16_t, 16384> kSilence{};
@@ -378,9 +411,12 @@ void Audio::Seek(double t) {
     }
     size_t offset = size_t(std::round(std::max(0., origin_) * rate_)) * 2;
     Queue(std::span(pcm_).subspan(offset));
-    if (playing_)
-      SDL_PauseAudioDevice(device_, 0);
+    // 固定长度的整曲只在最后一块后冲刷，保证重采样器消费到最后一个输入帧。
+    if (!SDL_FlushAudioStream(stream_))
+      throw std::runtime_error(SDL_GetError());
   }
+  if (playing_ && stream_ && !SDL_ResumeAudioStreamDevice(stream_))
+    CloseOutput();
   start_ = last_tick_ = Clock::now();
 }
 
@@ -391,23 +427,21 @@ void Audio::SetVolume(float value) noexcept {
   if (volume_ == value)
     return;
   if (HasBacking()) {
-    if (device_)
-      SDL_LockAudioDevice(device_);
+    StreamLock lock(stream_);
     volume_ = value;
-    if (device_)
-      SDL_UnlockAudioDevice(device_);
     return;
   }
   volume_ = value;
-  RefreshQueue();
+  if (stream_ &&
+      (!DeviceAvailable() || !SDL_SetAudioStreamGain(stream_, value)))
+    DeviceRemoved(device_);
 }
 
-// 音量调整与分支替换共用一个提交点。静音模式没有 SDL 队列，保持原单调时钟原点即可。
+// 分支替换时静音模式没有 SDL 队列，保持原单调时钟原点即可。
 void Audio::RefreshQueue() noexcept {
   if (!device_)
     return;
-  SDL_PauseAudioDevice(device_, 1);
-  if (SDL_GetAudioDeviceStatus(device_) == SDL_AUDIO_STOPPED) {
+  if (!DeviceAvailable() || !SDL_PauseAudioStreamDevice(stream_)) {
     DeviceRemoved(device_);
     return;
   }
@@ -416,8 +450,7 @@ void Audio::RefreshQueue() noexcept {
     Seek(position);
   } catch (...) {
     // SDL 可能只接收了部分数据。此时用排队前的游标接续，不能从剩余字节反推曲终。
-    SDL_CloseAudioDevice(device_);
-    device_ = 0;
+    CloseOutput();
     origin_ = paused_time_ = position;
     start_ = Clock::now();
   }
@@ -427,14 +460,15 @@ void Audio::Pause(bool value) {
   if (playing_ == !value)
     return;
   if (value) {
-    if (device_)
-      SDL_PauseAudioDevice(device_, 1);
+    if (device_ && (!DeviceAvailable() || !SDL_PauseAudioStreamDevice(stream_)))
+      DeviceRemoved(device_);
     paused_time_ = Cursor();
   } else {
     last_cursor_ = origin_ = paused_time_;
     last_tick_ = start_ = Clock::now();
-    if (device_)
-      SDL_PauseAudioDevice(device_, 0);
+    if (device_ &&
+        (!DeviceAvailable() || !SDL_ResumeAudioStreamDevice(stream_)))
+      DeviceRemoved(device_);
   }
   playing_ = !value;
 }

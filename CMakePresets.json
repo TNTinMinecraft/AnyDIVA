@@ -23,7 +23,7 @@
     {
       "name": "macos-desktop",
       "inherits": "macos-core",
-      "displayName": "macOS desktop app (SDL2 + Metal)",
+      "displayName": "macOS desktop app (SDL3 + Metal)",
       "cacheVariables": { "ANYDIVA_DESKTOP": "ON", "ANYDIVA_METAL_PRESENT": "ON" }
     },
     {

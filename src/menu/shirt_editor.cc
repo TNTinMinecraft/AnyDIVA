@@ -610,14 +610,14 @@ struct ShirtEditor::State {
     const bool accept =
         key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE;
     if (dialog == Dialog::kPreview) {
-      if (accept || key == SDLK_ESCAPE || key == SDLK_p) {
+      if (accept || key == SDLK_ESCAPE || key == SDLK_P) {
         preview.Clear();
         snapshot.reset();
         dialog = Dialog::kNone;
-      } else if (key == SDLK_q || key == SDLK_e || key == SDLK_PAGEUP ||
+      } else if (key == SDLK_Q || key == SDLK_E || key == SDLK_PAGEUP ||
                  key == SDLK_PAGEDOWN)
-        SwitchModel(key == SDLK_q || key == SDLK_PAGEUP ? -1 : 1);
-      else if (key == SDLK_TAB || key == SDLK_f)
+        SwitchModel(key == SDLK_Q || key == SDLK_PAGEUP ? -1 : 1);
+      else if (key == SDLK_TAB || key == SDLK_F)
         turn = (turn + 12) % 24;
       else if (key == SDLK_LEFT || key == SDLK_RIGHT)
         turn = (turn + (key == SDLK_LEFT ? 23 : 1)) % 24;
@@ -667,25 +667,25 @@ struct ShirtEditor::State {
       view.Move(
           view.center.x + step * ((key == SDLK_RIGHT) - (key == SDLK_LEFT)),
           view.center.y + step * ((key == SDLK_DOWN) - (key == SDLK_UP)));
-    } else if (key == SDLK_TAB || key == SDLK_f)
+    } else if (key == SDLK_TAB || key == SDLK_F)
       ChangeSide();
-    else if (key == SDLK_s)
+    else if (key == SDLK_S)
       Ask(Dialog::kSave);
-    else if (key == SDLK_DELETE || key == SDLK_r)
+    else if (key == SDLK_DELETE || key == SDLK_R)
       Ask(Dialog::kReset);
-    else if (key == SDLK_p && rom)
+    else if (key == SDLK_P && rom)
       Ask(Dialog::kPreview);
-    else if (key == SDLK_c)
+    else if (key == SDLK_C)
       Ask(Dialog::kColor);
-    else if (key == SDLK_b)
+    else if (key == SDLK_B)
       tool = Tool::kPen;
-    else if (key == SDLK_e)
+    else if (key == SDLK_E)
       tool = Tool::kEraser;
-    else if (key == SDLK_g)
+    else if (key == SDLK_G)
       tool = Tool::kBucket;
-    else if (key == SDLK_z || key == SDLK_BACKSPACE)
+    else if (key == SDLK_Z || key == SDLK_BACKSPACE)
       Restore(undo, redo);
-    else if (key == SDLK_y)
+    else if (key == SDLK_Y)
       Restore(redo, undo);
     else if (key >= SDLK_1 && key <= SDLK_4)
       brush = key - SDLK_1;

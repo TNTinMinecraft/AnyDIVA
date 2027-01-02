@@ -11,12 +11,12 @@
 namespace anydiva {
 namespace {
 // 左右两组均按上右下左排列。两根摇杆分别占用一对 SDL 轴。
-constexpr SDL_GameControllerButton kButtons[] = {
-    SDL_CONTROLLER_BUTTON_DPAD_UP,   SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
-    SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT,
-    SDL_CONTROLLER_BUTTON_Y,         SDL_CONTROLLER_BUTTON_B,
-    SDL_CONTROLLER_BUTTON_A,         SDL_CONTROLLER_BUTTON_X,
-    SDL_CONTROLLER_BUTTON_START};
+constexpr SDL_GamepadButton kButtons[] = {
+    SDL_GAMEPAD_BUTTON_DPAD_UP,   SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+    SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+    SDL_GAMEPAD_BUTTON_NORTH,     SDL_GAMEPAD_BUTTON_EAST,
+    SDL_GAMEPAD_BUTTON_SOUTH,     SDL_GAMEPAD_BUTTON_WEST,
+    SDL_GAMEPAD_BUTTON_START};
 constexpr int kPause = 8, kLeftStick = 9, kRightStick = 10;
 constexpr float kRadius = .073f, kStick = .112f, kTravel = .070f;
 constexpr ImVec2 kDirection[] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
@@ -60,25 +60,25 @@ struct Layout {
   }
 };
 
-SDL_Event Button(int control, bool down, Uint32 time) {
+SDL_Event Button(int control, bool down, Uint64 time) {
   SDL_Event e{};
-  e.type = down ? SDL_CONTROLLERBUTTONDOWN : SDL_CONTROLLERBUTTONUP;
-  e.cbutton.timestamp = time;
-  e.cbutton.which = Input::kTouchPadID;
-  e.cbutton.button = kButtons[control];
-  e.cbutton.state = down ? SDL_PRESSED : SDL_RELEASED;
+  e.type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+  e.gbutton.timestamp = time;
+  e.gbutton.which = Input::kTouchPadID;
+  e.gbutton.button = kButtons[control];
+  e.gbutton.down = down;
   return e;
 }
 
-SDL_Event Stick(int control, int axis, Sint16 value, Uint32 time) {
+SDL_Event Stick(int control, int axis, Sint16 value, Uint64 time) {
   SDL_Event e{};
-  e.type = SDL_CONTROLLERAXISMOTION;
-  e.caxis.timestamp = time;
-  e.caxis.which = Input::kTouchPadID;
-  e.caxis.axis = (control == kLeftStick ? SDL_CONTROLLER_AXIS_LEFTX
-                                        : SDL_CONTROLLER_AXIS_RIGHTX) +
+  e.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+  e.gaxis.timestamp = time;
+  e.gaxis.which = Input::kTouchPadID;
+  e.gaxis.axis = (control == kLeftStick ? SDL_GAMEPAD_AXIS_LEFTX
+                                        : SDL_GAMEPAD_AXIS_RIGHTX) +
                  axis;
-  e.caxis.value = value;
+  e.gaxis.value = value;
   return e;
 }
 }  // namespace
@@ -99,15 +99,19 @@ TouchPad::Axes TouchPad::Position(int control) const {
 std::vector<SDL_Event> TouchPad::Process(const SDL_TouchFingerEvent& e,
                                          ImVec2 size) {
   std::vector<SDL_Event> out;
-  if (e.touchId == SDL_MOUSE_TOUCHID || size.x <= 0 || size.y <= 0)
+  const bool released =
+      e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED;
+  // 窗口最小化时尺寸可能已清零。系统取消触点仍需撤销按键和两轴。
+  if (e.touchID == SDL_MOUSE_TOUCHID ||
+      (!released && (size.x <= 0 || size.y <= 0)))
     return out;
   const Layout pad(size);
   const ImVec2 p{e.x * size.x, e.y * size.y};
   auto it =
       std::find_if(fingers_.begin(), fingers_.end(), [&](const Finger& f) {
-        return f.device == e.touchId && f.id == e.fingerId;
+        return f.device == e.touchID && f.id == e.fingerID;
       });
-  if (e.type == SDL_FINGERDOWN) {
+  if (e.type == SDL_EVENT_FINGER_DOWN) {
     if (it != fingers_.end())
       return out;
     int hit = pad.Hit(p);
@@ -115,7 +119,7 @@ std::vector<SDL_Event> TouchPad::Process(const SDL_TouchFingerEvent& e,
       return out;
     if (hit <= kPause && !Held(hit))
       out.push_back(Button(hit, true, e.timestamp));
-    fingers_.push_back({e.touchId, e.fingerId, hit});
+    fingers_.push_back({e.touchID, e.fingerID, hit});
     it = fingers_.end() - 1;
   }
   if (it == fingers_.end())
@@ -124,7 +128,7 @@ std::vector<SDL_Event> TouchPad::Process(const SDL_TouchFingerEvent& e,
   if (old >= kLeftStick) {
     // 圆形限幅保留指向角。触点离开圆盘后仍归原摇杆，松开时两轴一同归零。
     Axes next{};
-    if (e.type != SDL_FINGERUP) {
+    if (!released) {
       const float x = p.x - pad.centers[old].x;
       const float y = p.y - pad.centers[old].y;
       const float scale =
@@ -135,13 +139,13 @@ std::vector<SDL_Event> TouchPad::Process(const SDL_TouchFingerEvent& e,
       if (it->axes[axis] != next[axis])
         out.push_back(Stick(old, axis, next[axis], e.timestamp));
     it->axes = next;
-    if (e.type == SDL_FINGERUP)
+    if (released)
       fingers_.erase(it);
-  } else if (e.type == SDL_FINGERUP) {
+  } else if (released) {
     fingers_.erase(it);
     if (old >= 0 && !Held(old))
       out.push_back(Button(old, false, e.timestamp));
-  } else if (e.type == SDL_FINGERMOTION && old != kPause) {
+  } else if (e.type == SDL_EVENT_FINGER_MOTION && old != kPause) {
     const int hit = pad.Hit(p);
     const int next = hit < kPause ? hit : -1;
     if (old != next) {

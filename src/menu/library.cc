@@ -578,7 +578,7 @@ void Library::Key(SDL_Keycode key, bool ctrl) {
     return;
   }
   if (game_ && game_->Page() == "options" &&
-      (preview_options_ || (key != SDLK_F7 && !(ctrl && key == SDLK_f)))) {
+      (preview_options_ || (key != SDLK_F7 && !(ctrl && key == SDLK_F)))) {
     game_->Key(key);
     return;
   }
@@ -587,7 +587,7 @@ void Library::Key(SDL_Keycode key, bool ctrl) {
     SwitchMenu();
     return;
   }
-  if (ctrl && key == SDLK_f) {
+  if (ctrl && key == SDLK_F) {
     if (game_)
       SwitchMenu(false);
     focus_ = true;
@@ -631,8 +631,8 @@ void Library::Key(SDL_Keycode key, bool ctrl) {
                (key == SDLK_UP || key == SDLK_DOWN || key == SDLK_LEFT ||
                 key == SDLK_RIGHT))
         MenuOperation("se_ft_sys_select_01");
-      else if (game_->Page() == "songs" && (key == SDLK_q || key == SDLK_e ||
-                                            key == SDLK_f || key == SDLK_t))
+      else if (game_->Page() == "songs" && (key == SDLK_Q || key == SDLK_E ||
+                                            key == SDLK_F || key == SDLK_T))
         MenuOperation("se_ft_music_selector_sortfilter_change_01");
       game_->Key(key);
     }

@@ -1,16 +1,16 @@
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <bgfx/bgfx.h>
 #include <imgui.h>
 
+#include "input_events.h"
 #include "menu/library.h"
 #include "menu/rom_menu_state.h"
 #include "platform/window_input.h"
@@ -23,13 +23,11 @@ void Require(bool ok, const std::string& reason) {
     throw std::runtime_error("Fullscreen menu: " + reason);
 }
 
-// ImGui 的 SDL2 后端将主窗口的 SDL ID 存在 PlatformHandle 中。无须取得
-// 系统鼠标焦点，也不向桌面投递事件。失败时仍退出全屏并恢复光标设置。
+// 不向桌面投递事件。失败时仍退出全屏并恢复光标设置。
 struct Session {
   Renderer& renderer;
   ImGuiConfigFlags flags = ImGui::GetIO().ConfigFlags;
-  Uint32 id = static_cast<Uint32>(reinterpret_cast<std::uintptr_t>(
-      ImGui::GetMainViewport()->PlatformHandle));
+  SDL_WindowID id = test_input::WindowId();
   SDL_Window* window = SDL_GetWindowFromID(id);
 
   ~Session() {
@@ -67,7 +65,8 @@ struct MenuProbe {
 
 void TestFullscreenMenu(Renderer& renderer, Library& library) {
   Session session{renderer};
-  Require(session.window && (SDL_GetWindowFlags(session.window) & SDL_WINDOW_SHOWN),
+  Require(session.window &&
+              !(SDL_GetWindowFlags(session.window) & SDL_WINDOW_HIDDEN),
           "expected a visible SDL window");
   ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
   const auto initial = renderer.CurrentWindow();
@@ -81,19 +80,19 @@ void TestFullscreenMenu(Renderer& renderer, Library& library) {
   auto frame = [&](const SDL_Event* button = nullptr) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
-      if (event.type == SDL_QUIT ||
-          (event.type == SDL_WINDOWEVENT &&
-           event.window.event == SDL_WINDOWEVENT_CLOSE) ||
-          (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE))
+      if (event.type == SDL_EVENT_QUIT ||
+          event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
+          (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE))
         throw std::runtime_error("Fullscreen menu check cancelled");
-      if (event.type == SDL_WINDOWEVENT)
+      if (event.type >= SDL_EVENT_WINDOW_FIRST &&
+          event.type <= SDL_EVENT_WINDOW_LAST)
         platform::ProcessUiEvent(event);
     }
     if (button)
       platform::ProcessUiEvent(*button);
     Require(renderer.begin(), "window is not drawable");
     if (button) {
-      const bool down = button->type == SDL_MOUSEBUTTONDOWN;
+      const bool down = button->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
       auto pos = ImGui::GetMousePos();
       Require(ImGui::IsMouseClicked(ImGuiMouseButton_Left) == down &&
                   ImGui::IsMouseReleased(ImGuiMouseButton_Left) != down &&
@@ -136,16 +135,17 @@ void TestFullscreenMenu(Renderer& renderer, Library& library) {
       b.windowID = session.id;
       b.button = SDL_BUTTON_LEFT;
       b.clicks = 1;
-      b.x = int(std::round((area.x + area.width * center.x / sprites::kScreenW) /
-                           size.ScaleX()));
-      b.y = int(std::round((area.y + area.height * center.y / sprites::kScreenH) /
-                           size.ScaleY()));
+      b.x = std::round((area.x + area.width * center.x / sprites::kScreenW) /
+                       size.ScaleX());
+      b.y = std::round((area.y + area.height * center.y / sprites::kScreenH) /
+                       size.ScaleY());
       std::cout << "  " << name << " click=" << b.x << "," << b.y << std::endl;
       // 故意留下过时的悬停位置，模拟窗口切换后未再移动就按下。
-      ImGui::GetIO().AddMousePosEvent(float(b.x), b.y + 44.f);
+      ImGui::GetIO().AddMousePosEvent(b.x, b.y + 44.f);
       for (bool down : {true, false}) {
-        b.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
-        b.state = down ? SDL_PRESSED : SDL_RELEASED;
+        b.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        b.timestamp = SDL_GetTicksNS();
+        b.down = down;
         frame(&event);
       }
     };

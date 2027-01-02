@@ -8,8 +8,9 @@
 #include <stdexcept>
 #include <utility>
 
+#include <SDL3/SDL_main.h>
 #include <bx/math.h>
-#include <imgui_impl_sdl2.h>
+#include <imgui_impl_sdl3.h>
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
@@ -124,7 +125,7 @@ struct Renderer::State final : bgfx::CallbackI {
                   va_list args) override {
 #ifdef __ANDROID__
     // 驱动可能在每帧重复输出相同的性能提示，只在启用 SDL 渲染调试时记录。
-    if (SDL_LogGetPriority(SDL_LOG_CATEGORY_RENDER) <= SDL_LOG_PRIORITY_DEBUG)
+    if (SDL_GetLogPriority(SDL_LOG_CATEGORY_RENDER) <= SDL_LOG_PRIORITY_DEBUG)
       __android_log_vprint(ANDROID_LOG_DEBUG, "bgfx", format, args);
 #else
     std::vfprintf(stderr, format, args);
@@ -173,7 +174,7 @@ struct Renderer::State final : bgfx::CallbackI {
   // 初始化中途失败也按依赖倒序释放。先结束 UI 和后端回调，再销毁原生窗口。
   ~State() {
     if (imgui_ready)
-      ImGui_ImplSDL2_Shutdown();
+      ImGui_ImplSDL3_Shutdown();
     if (owns_host && ImGui::GetCurrentContext())
       ImGui::DestroyContext();
     if (bgfx_ready)
@@ -192,13 +193,11 @@ Renderer::Renderer(const std::string& backend, bool hidden,
   state_->owns_host = true;
   state_->test_scale = test_scale;
   SDL_SetMainReady();
-  SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
-  if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0)
+  if (!SDL_Init(SDL_INIT_VIDEO))
     throw std::runtime_error(SDL_GetError());
   window_ = state_->owned_window = platform::CreateNativeWindow(
       "AnyDIVA", width, height,
-      SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN),
-      !hidden);
+      SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : 0), !hidden);
   SDL_SetWindowMinimumSize(window_, 920, 560);
   Initialize(backend, msaa, font_path);
 }
@@ -230,10 +229,11 @@ void Renderer::Initialize(const std::string& backend, int msaa,
   state_->bgfx_ready = true;
   auto actual = bgfx::getRendererType();
   int logical_w, logical_h;
-  SDL_GetWindowSize(window_, &logical_w, &logical_h);
+  if (!SDL_GetWindowSize(window_, &logical_w, &logical_h))
+    throw std::runtime_error(SDL_GetError());
 #ifdef __ANDROID__
   __android_log_print(ANDROID_LOG_INFO, "AnyDIVA",
-                      "SDL2 / bgfx %s / ImGui %s (%dx%d)", Backend(),
+                      "SDL3 / bgfx %s / ImGui %s (%dx%d)", Backend(),
                       ImGui::GetVersion(), w_, h_);
 #else
   std::cout << "AnyDIVA / " << this->Backend() << " / " << w_ << "x" << h_
@@ -254,8 +254,8 @@ void Renderer::Initialize(const std::string& backend, int msaa,
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
-    if (!ImGui_ImplSDL2_InitForOther(window_))
-      throw std::runtime_error("ImGui SDL2 init failed");
+    if (!ImGui_ImplSDL3_InitForOther(window_))
+      throw std::runtime_error("ImGui SDL3 init failed");
     state_->imgui_ready = true;
     LoadFonts(font_path);
   }
@@ -308,8 +308,12 @@ void Renderer::ToggleFullscreen() {
   // 宿主维护自己的沉浸模式和安全区，SDL 切换全屏会重建 Surface。
   if (!OwnsWindow())
     return;
-  SDL_SetWindowFullscreen(window_,
-                          IsFullscreen() ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+  // F11 总是切入桌面全屏。SDL3 会记住上次选择的独占模式，切入前须清除。
+  const bool enter = !IsFullscreen();
+  if (enter && !SDL_SetWindowFullscreenMode(window_, nullptr))
+    return;
+  if (SDL_SetWindowFullscreen(window_, enter))
+    SDL_SyncWindow(window_);
 }
 
 void Renderer::CycleMsaa() {
@@ -347,7 +351,7 @@ bool Renderer::begin() {
   pipeline_->ResetFrame();
   SetUiProjection(kBackground, w_, h_);
   bgfx::touch(kBackground);
-  platform::PrepareUiFrame(window_, size);
+  platform::PrepareUiFrame(size);
   ImGui::NewFrame();
   return true;
 }

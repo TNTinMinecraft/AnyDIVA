@@ -1,4 +1,4 @@
-# 在加入 SDL2 和 bgfx 之前选择桌面后端。只配置宿主系统提供的开发包。
+# 在加入 SDL3 和 bgfx 之前选择桌面后端。只配置宿主系统提供的开发包。
 set(ANYDIVA_NATIVE_BACKENDS "auto" CACHE STRING
     "Unix desktop backends to enable (auto, x11 or wayland)")
 set_property(CACHE ANYDIVA_NATIVE_BACKENDS PROPERTY STRINGS auto x11 wayland)
@@ -42,7 +42,7 @@ endif()
 find_package(PkgConfig QUIET)
 set(_use_wayland OFF)
 if(NOT ANYDIVA_NATIVE_BACKENDS STREQUAL "x11")
-  # 与 SDL2 的 CheckWayland 保持一致。协议生成器在构建主机上运行。
+  # 与 SDL3 的 CheckWayland 保持一致。协议生成器在构建主机上运行。
   if(PkgConfig_FOUND)
     pkg_check_modules(ANYDIVA_WAYLAND QUIET
       wayland-client>=1.18 wayland-egl wayland-cursor egl xkbcommon>=0.5.0)
@@ -58,11 +58,36 @@ if(NOT ANYDIVA_NATIVE_BACKENDS STREQUAL "x11")
   endif()
 endif()
 if(ANYDIVA_REQUIRE_NATIVE_BACKENDS AND NOT _use_x11 AND NOT _use_wayland)
-  message(FATAL_ERROR "No SDL2 display backend is available. Install Xext or the Wayland development tools and libraries.")
+  message(FATAL_ERROR "No SDL3 display backend is available. Install Xext or the Wayland development tools and libraries.")
 endif()
 set(SDL_X11 ${_use_x11} CACHE BOOL "Use X11 video driver" FORCE)
 set(SDL_WAYLAND ${_use_wayland} CACHE BOOL "Use Wayland video driver" FORCE)
 set(BGFX_WITH_WAYLAND ${_use_wayland} CACHE BOOL "Use Wayland backend" FORCE)
+
+# SDL3 默认开启的 X11 扩展在缺少开发包时会中断配置。基础 X11 仍能
+# 独立使用，按 FindX11 的检测结果启用扩展，允许调用者强制指定选项。
+if(_use_x11)
+  function(anydiva_x11_extension option component)
+    if(NOT DEFINED SDL_X11_${option} AND NOT X11_${component}_FOUND)
+      set(SDL_X11_${option} OFF PARENT_SCOPE)
+      message(STATUS "AnyDIVA SDL3 X11: ${component} extension unavailable")
+    endif()
+  endfunction()
+  anydiva_x11_extension(XCURSOR Xcursor)
+  # CMake 3.28 的 FindX11 尚未探测 Xdbe。它与 Xext 一同提供。
+  find_path(ANYDIVA_XDBE_INCLUDE_DIR X11/extensions/Xdbe.h
+    HINTS "${X11_Xext_INCLUDE_PATH}" ${X11_INCLUDE_DIR})
+  if(NOT DEFINED SDL_X11_XDBE AND NOT ANYDIVA_XDBE_INCLUDE_DIR)
+    set(SDL_X11_XDBE OFF)
+  endif()
+  anydiva_x11_extension(XINPUT Xi)
+  anydiva_x11_extension(XFIXES Xfixes)
+  anydiva_x11_extension(XRANDR Xrandr)
+  anydiva_x11_extension(XSCRNSAVER Xss)
+  anydiva_x11_extension(XSHAPE Xshape)
+  anydiva_x11_extension(XSYNC XSync)
+  anydiva_x11_extension(XTEST Xtst)
+endif()
 
 # 不覆盖 pkg_check_modules 的 *_FOUND 缓存，重复配置时仍能读取上一次的成功结果。
 function(anydiva_sdl_audio driver package)
@@ -76,7 +101,7 @@ function(anydiva_sdl_audio driver package)
   set(SDL_${driver} ${enabled} CACHE BOOL "Use ${driver} audio driver" FORCE)
 endfunction()
 anydiva_sdl_audio(ALSA alsa)
-anydiva_sdl_audio(PIPEWIRE libpipewire-0.3>=0.3.20)
+anydiva_sdl_audio(PIPEWIRE libpipewire-0.3>=0.3.44)
 anydiva_sdl_audio(PULSEAUDIO libpulse>=0.9.15)
 anydiva_sdl_audio(JACK jack)
 message(STATUS

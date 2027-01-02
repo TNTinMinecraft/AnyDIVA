@@ -62,10 +62,11 @@ struct PlaybackPacerFixture {
   /// 确定性检查 165 Hz 显示器上的提前呈现、阻塞、长帧与暂停恢复。
   static void Verify() {
     PlaybackPacer pacer;
-    const auto first = PlaybackPacer::Clock::time_point{};
+    const auto first = PlaybackPacer::Tick{};
     if (!pacer.TryAdvance(first) || pacer.TryAdvance(first + 6061us) ||
         pacer.TryAdvance(first + 12122us) ||
-        pacer.TryAdvance(first + 16666us) || !pacer.TryAdvance(first + 16667us))
+        pacer.TryAdvance(first + 16666666ns) ||
+        !pacer.TryAdvance(first + 16666667ns))
       throw std::runtime_error("Unexpected 60 Hz sampling deadline");
 
     const auto late = first + 83ms;

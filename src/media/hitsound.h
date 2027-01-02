@@ -82,6 +82,8 @@ class HitSound {
   void Stop() noexcept;
   /// 仅静音实例可用。按 44.1 kHz 双声道交错样本推进同一混音器。
   bool MixOffline(std::span<std::int16_t> stereo) noexcept;
+  /// 当前打击音流绑定的逻辑设备编号，离线或无输出时为零。
+  std::uint32_t DeviceId() const noexcept;
   /// 仅响应当前设备的移除通知，在释放 PCM 前等待设备回调结束。
   bool DeviceRemoved(std::uint32_t id) noexcept;
   /// 修改所有活动与后续按键声部的音量，限制为 0 到 1，忽略非有限输入。

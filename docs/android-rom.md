@@ -4,7 +4,7 @@ Android 版使用仓库现有的游戏菜单、ImGui 曲库和播放器，支持
 
 ## 构建与安装
 
-在 Android Studio 打开 [android](../android/) 工程，使用 Android SDK 36、NDK r28c（28.2.13676358）、CMake 4.1.2 和 Android Studio 内置 JDK。[Gradle](../android/app/build.gradle) 的 SDL 源码生成任务会从[固定版本的 SDL2 归档](../cmake/Dependencies.cmake)提取与原生库匹配的 Java 宿主源码，无需手动复制。设备需支持 ARM64、Android 8.0 及以上和 OpenGL ES 3.0。3D 演出还需要 GPU 支持管线使用的浮点渲染目标。
+在 Android Studio 打开 [android](../android/) 工程，使用 Android SDK 36、NDK r28c（28.2.13676358）、CMake 4.1.2 和 Android Studio 内置 JDK。[Gradle](../android/app/build.gradle) 的 SDL 源码生成任务会从[固定版本的 SDL3 归档](../cmake/Dependencies.cmake)提取与原生库匹配的 Java 宿主源码和 `assets/SDL3.txt` 许可声明，无需手动复制。设备需支持 ARM64、Android 8.0 及以上和 OpenGL ES 3.0。3D 演出还需要 GPU 支持管线使用的浮点渲染目标。
 
 [AndroidVpx.cmake](../cmake/AndroidVpx.cmake) 在 macOS 和 Linux 上使用 POSIX shell、Perl 及 NDK 自带的 Clang 和 Make 编译 libvpx 1.16.0。只构建 ARM64 的 8 位 VP9 解码器，运行时根据 CPU 选择优化路径。预下载源码可执行 `cmake -DANYDIVA_PREFETCH_ANDROID=ON -P cmake/Dependencies.cmake`。Windows 构建机可在 Gradle 的 CMake 参数中用 `-DANYDIVA_VPX_ROOT=...` 指向预编译的 Android ARM64 静态库前缀，目录应包含 `include/vpx` 和 `lib/libvpx.a`。
 
@@ -22,13 +22,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 跨平台边界
 
-- [MainActivity.kt](../android/app/src/main/java/io/github/anydiva/MainActivity.kt) 继承 `SDLActivity`，由 SDL2 管理窗口、输入和前后台切换。Kotlin 负责宿主生命周期、系统目录选择、授权和偏好保存。[CpkDirectory.kt](../android/app/src/main/java/io/github/anydiva/CpkDirectory.kt) 通过 Android 存储访问框架（SAF）枚举文件并提供只读描述符。
+- [MainActivity.kt](../android/app/src/main/java/io/github/anydiva/MainActivity.kt) 继承 `SDLActivity`，由 SDL3 管理窗口、输入和前后台切换。Kotlin 负责宿主生命周期、系统目录选择、授权和偏好保存。[CpkDirectory.kt](../android/app/src/main/java/io/github/anydiva/CpkDirectory.kt) 通过 Android 存储访问框架（SAF）枚举文件并提供只读描述符。
 - [JNI 桥接](../android/app/src/main/cpp/catalog.cc) 调用 `diva_core` 的 [CpkFiles](../src/resources/asset_io.h) 和 [Rom::Open](../src/resources/rom.cc)。CPK 分页、语言、DLC 路由和曲目解析与桌面共用。描述符挂载的 `Rom::source` 为空，应用重启时由宿主重新打开目录。
 - [Android 入口](../android/app/src/main/cpp/main.cc)负责选择目录、准备系统字体和管理 Surface。挂载成功后直接进入桌面共用的 [RunPlayer](../src/player/player.cc)。[Library](../src/menu/library.cc) 在 [RomMenu](../src/menu/rom_menu.cc) 和 [ImGui 曲库](../src/menu/library_imgui.cc) 之间切换。触屏模式沿用原有菜单栏、工具栏、列表、封面网格和曲目侧栏，按屏幕短边和设备密度缩放控件。
 - [Renderer](../src/pipeline/render.cc) 借用 SDL 窗口和 ImGui 上下文，bgfx 使用内嵌的 OpenGL ES 着色器。[Show](../src/player/show.cc) 和 [PreparedShow](../src/player/scene_upload.cc) 负责舞台、镜头、角色、物理、歌词和首帧预热。
 - [媒体层](../src/media/media.cc) 复用 stb_vorbis 与 SDL 音频。播放器直接索引 CPK 内的 USM，在工作线程用 libvpx 软件解码 VP9。[视频管线](../src/pipeline/video.cc) 将 I420 三个平面上传到 GPU，和桌面端共用色彩转换、定位和图层合成逻辑。无需解包或转码。
 - 应用进入后台时停止演出并释放相关 GPU 资源。恢复前台后重新挂载，回到所选菜单，保留已保存的选曲，暂不续播。游戏偏好、成绩和日志写入应用私有目录。
-- SDL 2.32.8 的 Android 窗口销毁逻辑会等待 EGL 备份完成。外部上下文由 bgfx 关闭，[Surface 适配代码](../android/app/src/main/cpp/sdl_surface.c)随后通知 SDL 释放窗口。该文件使用 SDL 内部结构，升级 SDL 时应复查 `backup_done` 和前后台切换。
+- SDL3 通过公开的窗口属性提供 `ANativeWindow`。宿主在属性锁内获取独立引用，关闭 bgfx 后释放。快速切换前后台时，即使 SDL 合并了暂停和恢复事件，宿主和播放器仍会检查窗口是否被替换。原有的私有结构适配文件 `sdl_surface.c` 已移除。
 
 ## 玩家怎样放置和选择文件
 
@@ -64,6 +64,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 Android 每包保留最多 16 MiB 缓存页。桌面 `romPath` 继续使用真实路径。
 
 ## 回归检查
+
+以下真机结果采自 SDL2 版本。SDL3 的构建、验证范围和待测步骤见[迁移记录](sdl3.md)。
 
 - 在 macOS 或 Linux 核心构建目录下运行 `bin/asset_io_test --cpk /path/to/game`。对同一份原包比较磁盘路径与描述符挂载的曲号、标题、谱面数量、语言视图及重挂后的游标。
 - Android 15 ARM64 实测通过[预设的 12 项核心测试](cross-platform.md#android-arm64-核心)。

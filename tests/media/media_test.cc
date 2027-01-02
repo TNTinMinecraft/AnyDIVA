@@ -1,14 +1,14 @@
 #include "media/media.h"
 
+#include "dummy_audio.h"
 #include "effects/effects.h"
+#include "media/hitsound.h"
 #include "resources/dsc.h"
 #include "resources/rom.h"
 
-#ifndef SDL_MAIN_HANDLED
-#define SDL_MAIN_HANDLED
-#endif
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -19,8 +19,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-
-#include <SDL.h>
 
 namespace anydiva {
 // 仅供离线测试校验缓冲区身份。切换前后比较原指针，可发现整轨复制或在主线程重做混音。
@@ -46,6 +44,21 @@ struct AudioMixProbe {
 
   static Clock::time_point Anchor(const Audio& audio) { return audio.start_; }
 
+  // SDL3 的 queued 以源采样格式的字节数计，available 会受设备重采样影响。
+  static int QueuedBytes(const Audio& audio) {
+    return SDL_GetAudioStreamQueued(audio.stream_);
+  }
+
+  // 人工模拟一次重采样预取。保持设备暂停，避免真实回调与检查竞争。
+  static void PrefillSplit(Audio& audio, int frames) {
+    if (!audio.Paused() || !audio.DeviceAvailable() || !audio.HasBacking() ||
+        !SDL_LockAudioStream(audio.stream_))
+      throw std::runtime_error("split prefill requires a paused output");
+    FeedStereo<Audio, &Audio::RenderSong>(&audio, audio.stream_, 4 * frames,
+                                          4 * frames);
+    SDL_UnlockAudioStream(audio.stream_);
+  }
+
   // 保持同样的样本数，只让采样率不同，独立验证两项前置条件。测试后立即恢复原值。
   static bool RejectDifferentRate(Audio& live, Audio& standby) {
     const int original = standby.rate_;
@@ -66,34 +79,12 @@ void Check(bool ok, std::string_view message) {
     throw std::runtime_error(std::string(message));
 }
 
-class DummyAudio {
- public:
-  DummyAudio() {
-    SDL_SetMainReady();
-    Check(SDL_setenv("SDL_AUDIODRIVER", "dummy", 1) == 0,
-          "Cannot set dummy audio driver");
-    if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0)
-      throw std::runtime_error(std::string("Cannot start SDL dummy audio: ") +
-                               SDL_GetError());
-    // Never construct Audio unless SDL has positively selected the dummy backend.
-    const char* driver = SDL_GetCurrentAudioDriver();
-    if (!driver || std::string_view(driver) != "dummy") {
-      SDL_Quit();
-      throw std::runtime_error("Refusing to open a physical audio device");
-    }
-  }
-
-  ~DummyAudio() { SDL_Quit(); }
-
-  DummyAudio(const DummyAudio&) = delete;
-  DummyAudio& operator=(const DummyAudio&) = delete;
-};
-
 void AdvanceTo(const Audio& audio, double target) {
-  const auto deadline = Clock::now() + 4s;
+  const auto start = SDL_GetTicksNS();
   double previous = audio.Time();
   while (previous < target) {
-    Check(Clock::now() < deadline, "Playback clock stalled");
+    Check(SDL_GetTicksNS() - start < SDL_SECONDS_TO_NS(4),
+          "Playback clock stalled");
     SDL_Delay(4);
     const double current = audio.Time();
     Check(current >= previous && current <= audio.Duration(),
@@ -104,8 +95,55 @@ void AdvanceTo(const Audio& audio, double target) {
 
 void ExpectFrozen(const Audio& audio) {
   const double value = audio.Time();
+  const double output = audio.Audible() ? audio.OutputPosition() : 0.;
   SDL_Delay(45);
   Check(audio.Paused() && audio.Time() == value, "Paused audio clock advanced");
+  if (audio.Audible())
+    Check(SDL_AudioDevicePaused(audio.DeviceId()) &&
+              audio.OutputPosition() == output,
+          "Paused SDL stream continued consuming samples");
+}
+
+// dummy 也走 SDL 的流回调。只在逻辑设备混音后统计有声块与连续静音块，
+// 确认实际打击音能出声、停止后仍在正常供数，不保存样本。
+void HitOutputTest(const fs::path& root) {
+  struct Meter {
+    std::atomic_uint signal{}, quiet{};
+
+    static void SDLCALL Observe(void* data, const SDL_AudioSpec*, float* pcm,
+                                int bytes) {
+      auto& meter = *static_cast<Meter*>(data);
+      for (int i = 0; i < bytes / int(sizeof(float)); ++i) {
+        if (std::abs(pcm[i]) > 8.f / 32768) {
+          meter.quiet = 0;
+          ++meter.signal;
+          return;
+        }
+      }
+      ++meter.quiet;
+    }
+  } meter;  // 晚于 HitSound 析构，异常退出也不会让音频线程读失效的计数器。
+
+  HitSound sound(root);
+  const auto id = sound.DeviceId();
+  Check(id && SDL_SetAudioPostmixCallback(id, Meter::Observe, &meter),
+        "Missing SDL hit output");
+  const auto wait = [](const std::atomic_uint& blocks, unsigned target) {
+    const auto start = SDL_GetTicksNS();
+    while (blocks < target && SDL_GetTicksNS() - start < SDL_SECONDS_TO_NS(2))
+      SDL_Delay(4);
+    return blocks >= target;
+  };
+  sound.Tap();
+  Check(wait(meter.signal, 1), "No hit reached SDL postmix");
+  sound.Stop();
+  meter.quiet = 0;
+  Check(wait(meter.quiet, 3), "Hit stream did not return to silence");
+  Check(!sound.DeviceRemoved(id + 1) && sound.DeviceId() == id &&
+            sound.DeviceRemoved(id) && !sound.DeviceId() &&
+            !sound.DeviceRemoved(id),
+        "Hit device removal did not release exactly one stream");
+  std::cout << "SDL hit stream, postmix signal, stop and removal passed\n";
 }
 
 // 用静音设备之外的单调时钟校验 MV 尾段。补齐不能改变原始采样，也不能截短音源。
@@ -141,6 +179,22 @@ double AudioTest(const fs::path& ogg, bool silent, bool split = false) {
   Check(std::isfinite(duration) && duration > 30, "Invalid PV203 OGG duration");
   Check(audio.Paused() && audio.Time() == 0,
         "Incorrect initial playback state");
+  if (audio.Audible()) {
+    SDL_AudioSpec output{};
+    int frames{};
+    const auto timing = audio.OutputTiming();
+    Check(SDL_GetAudioDeviceFormat(audio.DeviceId(), &output, &frames) &&
+              output.freq == timing.rate && frames == timing.frames,
+          "Clock differs from SDL device buffer period");
+    if (audio.HasBacking()) {
+      const auto before = duration - 400. / audio.SampleRate();
+      audio.Seek(before);
+      AudioMixProbe::PrefillSplit(audio, 480);
+      Check(AudioMixProbe::QueuedBytes(audio) == 480 * 4 &&
+                std::abs(audio.OutputPosition() - before) < 1.e-10,
+            "Queued split tail jumped to EOF before consumption");
+    }
+  }
 
   // 第 10 帧的边界落在两个音频采样帧之间。设备刚恢复时，取整后的起点不能把画面拉回第 9 帧。
   const double boundary = 10 * 1001. / 60000.;
@@ -165,6 +219,9 @@ double AudioTest(const fs::path& ogg, bool silent, bool split = false) {
 
   audio.Seek(12.25);
   Check(audio.Time() == 12.25, "Paused seek did not reposition");
+  if (!silent)
+    Check(std::abs(audio.OutputPosition() - 12.25) < 1. / audio.SampleRate(),
+          "Paused stream retained samples from the previous position");
   audio.Pause(false);
   audio.Pause(false);
   AdvanceTo(audio, 12.29);
@@ -202,6 +259,22 @@ double AudioTest(const fs::path& ogg, bool silent, bool split = false) {
     audio.SetVolume(0.f);
     AdvanceTo(audio, .05);
     const double before = audio.Time();
+    // 设备可能在加载线程交接期间消失。主循环处理移除前，事件监听应已标记
+    // 本逻辑输出，同号录音设备或其它播放设备都不能触发静音接管。
+    const auto removed = [](SDL_AudioDeviceID which, bool recording) {
+      SDL_Event event{};
+      event.type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
+      event.adevice.which = which;
+      event.adevice.recording = recording;
+      Check(SDL_PushEvent(&event), "Cannot inject audio removal");
+    };
+    removed(id, true);
+    removed(id + 1, false);
+    Check(audio.DeviceAvailable(), "Unrelated SDL event retired playback");
+    removed(id, false);
+    Check(!audio.DeviceAvailable() && audio.DeviceId() == id,
+          "Lost logical device remained available during handoff");
+    SDL_FlushEvent(SDL_EVENT_AUDIO_DEVICE_REMOVED);
     Check(audio.DeviceRemoved(id) && !audio.Audible() && !audio.Paused(),
           "Lost device not released");
     Check(audio.Time() >= before && audio.Time() < before + 1,
@@ -625,10 +698,11 @@ void SwitchMixTest(const Song& song, const ShowEffects& effects,
   };
   const auto check_queue = [&](double seconds) {
     auto samples = std::int64_t(dry.size()) - 2 * std::llround(seconds * rate);
+    const int queued = Probe::QueuedBytes(active);
+    const auto expected = std::uint64_t(samples) * sizeof(std::int16_t);
     Check(active.Paused() && active.Time() == seconds &&
-              active.DeviceId() == device &&
-              SDL_GetQueuedAudioSize(device) ==
-                  std::uint64_t(samples) * sizeof(std::int16_t),
+              active.DeviceId() == device && queued >= 0 &&
+              std::uint64_t(queued) == expected,
           "Switch requeued the wrong range or changed paused clock");
   };
   constexpr double position = 165.245678;
@@ -690,6 +764,7 @@ void SwitchMixTest(const Song& song, const ShowEffects& effects,
   AdvanceTo(active, 165.535);
   const auto before = active.Time();
   SDL_CloseAudioDevice(device);
+  Check(!active.DeviceAvailable(), "Detached stream reported a valid device");
   Check(active.SwitchMix(standby) && !active.Audible() && !active.Paused(),
         "Lost device prevented branch swap or stopped playback");
   verify(false);
@@ -851,13 +926,14 @@ int main(int argc, char** argv) {
     auto rom = fs::absolute(argv[1]).lexically_normal();
     if (fs::is_directory(rom / "rom"))
       rom /= "rom";
-    std::optional<DummyAudio> dummy;
+    std::optional<test::DummyAudio> dummy;
     if (!video_only) {
       const auto ogg = rom / "sound/song/pv_203.ogg";
       dummy.emplace();
       VoiceTest(rom);
       if (voice_only)
         return 0;
+      HitOutputTest(rom);
       MovieTailTest(ogg);
       std::atomic_bool cancel{true};
       bool cancelled = false;

@@ -1,4 +1,5 @@
 #include <android/log.h>
+#include <android/native_window.h>
 
 #include <algorithm>
 #include <chrono>
@@ -8,9 +9,10 @@
 #include <stdexcept>
 #include <string_view>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 #include <imgui.h>
-#include <imgui_impl_sdl2.h>
+#include <imgui_impl_sdl3.h>
 #include <imgui_internal.h>
 
 // 复用 ImGui 自带的字体解析器，先验证系统字体，避免把不支持的 CFF2 交给图集。
@@ -25,8 +27,6 @@
 #include "menu/menu_language.h"
 #include "pipeline/render.h"
 #include "platform/window_input.h"
-
-extern "C" void AnyDivaSetSurfaceIdle(SDL_bool idle);
 
 namespace anydiva::android {
 namespace {
@@ -96,27 +96,52 @@ class Fonts {
   ImVector<ImWchar> ranges_;
 };
 
-// 固定版本 SDL2 的 Android 后端将手机马达和外接手柄一起枚举，不能默认选第一个。
+// 只向系统振动服务发送触屏反馈，不占用外接手柄。
 SDL_Haptic* PhoneMotor() {
-  if (SDL_InitSubSystem(SDL_INIT_HAPTIC) != 0)
+  if (!SDL_InitSubSystem(SDL_INIT_HAPTIC))
     return nullptr;
-  for (int i = 0; i < SDL_NumHaptics(); ++i) {
-    const auto* name = SDL_HapticName(i);
+  int count = 0;
+  std::unique_ptr<SDL_HapticID[], decltype(&SDL_free)> ids(
+      SDL_GetHaptics(&count), SDL_free);
+  for (int i = 0; ids && i < count; ++i) {
+    const auto* name = SDL_GetHapticNameForID(ids[i]);
     if (!name || std::string_view(name) != "VIBRATOR_SERVICE")
       continue;
-    if (auto* motor = SDL_HapticOpen(i)) {
-      if (SDL_HapticRumbleInit(motor) == 0)
+    if (auto* motor = SDL_OpenHaptic(ids[i])) {
+      if (SDL_InitHapticRumble(motor))
         return motor;
-      SDL_HapticClose(motor);
+      SDL_CloseHaptic(motor);
     }
   }
   return nullptr;
 }
 
+// SDL3 在 Android UI 线程替换或释放窗口。锁内只取得引用，不能持锁启动 bgfx。
+// 清除应用属性和销毁 SDL 窗口都会释放该引用，包括渲染器构造失败的路径。
+bool RetainRenderWindow(SDL_PropertiesID props) {
+  if (!SDL_LockProperties(props))
+    throw std::runtime_error(SDL_GetError());
+  auto* native = static_cast<ANativeWindow*>(SDL_GetPointerProperty(
+      props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr));
+  if (native)
+    ANativeWindow_acquire(native);
+  SDL_UnlockProperties(props);
+  if (!native)
+    return false;
+  if (!SDL_SetPointerPropertyWithCleanup(
+          props, platform::kAndroidRenderWindow, native,
+          [](void*, void* value) {
+            ANativeWindow_release(static_cast<ANativeWindow*>(value));
+          },
+          nullptr))
+    throw std::runtime_error(SDL_GetError());
+  return true;
+}
+
 void Run(SDL_Window* window, int argc, char** argv) {
-  std::unique_ptr<SDL_Haptic, decltype(&SDL_HapticClose)> motor(
-      PhoneMotor(), SDL_HapticClose);
-  const char* data = SDL_AndroidGetInternalStoragePath();
+  std::unique_ptr<SDL_Haptic, decltype(&SDL_CloseHaptic)> motor(
+      PhoneMotor(), SDL_CloseHaptic);
+  const char* data = SDL_GetAndroidInternalStoragePath();
   if (!data)
     throw std::runtime_error(SDL_GetError());
   const std::filesystem::path home(data);
@@ -125,20 +150,20 @@ void Run(SDL_Window* window, int argc, char** argv) {
       argc >= 5 ? std::clamp(float(std::atof(argv[4])), 1.f, 4.f) : 2.f;
   // 高密度手机也为共用的双栏曲库保留至少 540 个逻辑单位的高度。
   // 取屏幕短边，避免启动时系统栏或软键盘导致字号变化。
-  SDL_DisplayMode display{};
-  if (SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(window), &display) ==
-      0)
-    scale = std::clamp(std::min(display.w, display.h) / 540.f, 1.f, scale);
+  if (const auto* display =
+          SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)))
+    scale = std::clamp(std::min(display->w, display->h) / 540.f, 1.f, scale);
   ImGui::StyleColorsDark();
   ImGui::GetStyle().ScaleAllSizes(scale);
   ImGui::GetIO().MouseDoubleClickMaxDist *= scale;
   Fonts fonts;
   std::unique_ptr<Renderer> renderer;
-  bool foreground = true;
+  const auto props = SDL_GetWindowProperties(window);
+  if (!props)
+    throw std::runtime_error(SDL_GetError());
   auto suspend = [&] {
-    foreground = false;
     renderer.reset();
-    AnyDivaSetSurfaceIdle(SDL_TRUE);
+    SDL_ClearProperty(props, platform::kAndroidRenderWindow);
     __android_log_print(ANDROID_LOG_INFO, "AnyDIVA", "Surface suspended");
   };
 
@@ -153,30 +178,36 @@ void Run(SDL_Window* window, int argc, char** argv) {
   for (;;) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
-      if (event.type == SDL_QUIT || event.type == SDL_APP_TERMINATING)
+      if (event.type == SDL_EVENT_QUIT)
         return;
-      if (event.type == SDL_APP_WILLENTERBACKGROUND) {
-        suspend();
-      } else if (event.type == SDL_APP_DIDENTERFOREGROUND) {
-        foreground = true;
-      } else if (event.type == SDL_USEREVENT) {
+      // SDL3 的应用生命周期通知只发给事件观察器，窗口最小化事件才进入队列。
+      if (event.type == SDL_EVENT_WINDOW_MINIMIZED) {
+        if (renderer)
+          suspend();
+      } else if (event.type == SDL_EVENT_USER) {
         if (event.user.code)
           load = true;
         else {
           catalog.notice = "系统文件选择器不可用或没有获得目录读取权限。";
           dirty = true;
         }
-      } else if (event.type == SDL_KEYDOWN &&
-                 (event.key.keysym.sym == SDLK_AC_BACK ||
-                  event.key.keysym.sym == SDLK_ESCAPE)) {
+      } else if (event.type == SDL_EVENT_KEY_DOWN &&
+                 (event.key.key == SDLK_AC_BACK ||
+                  event.key.key == SDLK_ESCAPE)) {
         if (!mount.valid())
           return;
       } else {
         platform::ProcessUiEvent(event);
       }
     }
-    if (!foreground)
+    // 快速切换应用时 SDL3 可以合并相邻的暂停和恢复通知，Surface 仍可能已经换代。
+    const bool minimized = SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED;
+    if (renderer && (minimized || platform::AndroidSurfaceChanged(window)))
+      suspend();
+    if (minimized) {
+      SDL_Delay(16);
       continue;
+    }
     if (load && !mount.valid()) {
       load = false;
       launch = Launch{};
@@ -201,12 +232,12 @@ void Run(SDL_Window* window, int argc, char** argv) {
       o.touch_scale = scale;
       if (motor) {
         // 斜推时两轴可能跨帧先后越过死区。仅合并马达反馈，保留全部判定事件。
-        constexpr Uint32 kPulseGapMs = 40;
+        constexpr Uint64 kPulseGapMs = 40;
         o.touch_feedback = [device = motor.get(),
                             last = SDL_GetTicks() - kPulseGapMs]() mutable {
-          const Uint32 now = SDL_GetTicks();
+          const Uint64 now = SDL_GetTicks();
           if (now - last >= kPulseGapMs &&
-              SDL_HapticRumblePlay(device, .55f, 18) == 0)
+              SDL_PlayHapticRumble(device, .55f, 18))
             last = now;
         };
       }
@@ -240,9 +271,23 @@ void Run(SDL_Window* window, int argc, char** argv) {
       dirty = false;
     }
     if (!renderer) {
-      AnyDivaSetSurfaceIdle(SDL_FALSE);
-      renderer = std::make_unique<Renderer>(window, launch.options.backend,
-                                            launch.options.msaa);
+      if (!RetainRenderWindow(props)) {
+        SDL_Delay(16);
+        continue;
+      }
+      try {
+        renderer = std::make_unique<Renderer>(window, launch.options.backend,
+                                              launch.options.msaa);
+      } catch (const std::runtime_error&) {
+        if (!platform::AndroidSurfaceChanged(window))
+          throw;
+        suspend();
+        continue;
+      }
+      if (platform::AndroidSurfaceChanged(window)) {
+        suspend();
+        continue;
+      }
     }
     if (!catalog.rom.songs.empty()) {
       // LibraryHost 串行重挂，在退出 RunPlayer 前回收所有后台任务。
@@ -265,8 +310,8 @@ void Run(SDL_Window* window, int argc, char** argv) {
       catalog = {};
       if (reason == PlayerExit::kQuit)
         return;
-      if (SDL_IsTextInputActive())
-        SDL_StopTextInput();
+      if (SDL_TextInputActive(window))
+        SDL_StopTextInput(window);
       ImGui::ClearActiveID();
       if (reason == PlayerExit::kBackground)
         suspend();
@@ -306,36 +351,31 @@ void Run(SDL_Window* window, int argc, char** argv) {
 }  // namespace
 }  // namespace anydiva::android
 
-extern "C" __attribute__((visibility("default"))) int SDL_main(int argc,
-                                                               char** argv) {
-  SDL_SetHint(SDL_HINT_VIDEO_EXTERNAL_CONTEXT, "1");
+extern "C" SDL_DECLSPEC int SDLCALL SDL_main(int argc, char** argv) {
   SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
-  SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
-  SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
   SDL_SetHint(SDL_HINT_RETURN_KEY_HIDES_IME, "1");
   SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
   SDL_Window* window = nullptr;
   int result = 0;
   try {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0)
+    if (!SDL_Init(SDL_INIT_VIDEO))
       throw std::runtime_error(SDL_GetError());
-    window = anydiva::platform::CreateNativeWindow(
-        "AnyDIVA", 1920, 1080, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
+    window = anydiva::platform::CreateNativeWindow("AnyDIVA", 1920, 1080,
+                                                   SDL_WINDOW_RESIZABLE);
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
-    if (!ImGui_ImplSDL2_InitForOther(window))
-      throw std::runtime_error("Cannot initialize ImGui SDL2 backend");
+    if (!ImGui_ImplSDL3_InitForOther(window))
+      throw std::runtime_error("Cannot initialize ImGui SDL3 backend");
     anydiva::android::Run(window, argc, argv);
   } catch (const std::exception& error) {
     __android_log_print(ANDROID_LOG_ERROR, "AnyDIVA", "%s", error.what());
     result = 1;
   }
-  AnyDivaSetSurfaceIdle(SDL_TRUE);
   if (ImGui::GetCurrentContext()) {
     if (ImGui::GetIO().BackendPlatformUserData)
-      ImGui_ImplSDL2_Shutdown();
+      ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
   }
   if (window)

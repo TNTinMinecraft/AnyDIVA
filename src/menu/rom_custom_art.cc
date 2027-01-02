@@ -347,7 +347,7 @@ void RomMenu::State::DrawCustomList(AnimationBook& book, MenuOverlay& ui,
   book.Draw(filter, filter_frame);
   if (ui.Hit(book.Anchor(filter, "filter_base", filter_frame))) {
     ui.clicked = false;
-    CustomKey(SDLK_t);
+    CustomKey(SDLK_T);
   }
   if (c.items.empty()) {
     ui.Label(option_text_.Lookup(0x48, "No items"), 960, 796, 40, 750,
@@ -445,7 +445,7 @@ void RomMenu::State::DrawCustomList(AnimationBook& book, MenuOverlay& ui,
                  elapsed);
     if (ui.Hit({960, 973, 460, 36})) {
       ui.clicked = false;
-      CustomKey(SDLK_b);
+      CustomKey(SDLK_B);
     }
   }
   if (hit >= 0) {
@@ -610,8 +610,8 @@ void RomMenu::State::DrawCustomFooter(AnimationBook& book, MenuOverlay& ui,
     key("F2", SDLK_F2);
   }
   if (custom_.step == CustomStep::kSound && sound_.browsing) {
-    label(34, SDLK_t);
-    key("T", SDLK_t);
+    label(34, SDLK_T);
+    key("T", SDLK_T);
   }
   if (custom_.step != CustomStep::kPreview &&
       custom_.step != CustomStep::kSound &&
@@ -619,16 +619,16 @@ void RomMenu::State::DrawCustomFooter(AnimationBook& book, MenuOverlay& ui,
     // 410 秒的确认弹窗保留完整底栏，但 Q/E、R 快捷键不能穿透弹窗。
     if (custom_.step == CustomStep::kConfirm)
       ui.clicked = false;
-    label(28, SDLK_r);
-    key("R", SDLK_r);
+    label(28, SDLK_R);
+    key("R", SDLK_R);
     if (custom_.step != CustomStep::kHome &&
         custom_.section != CustomSection::kShirt) {
-      label(30, SDLK_t);
-      key("T", SDLK_t);
+      label(30, SDLK_T);
+      key("T", SDLK_T);
     }
-    label(29, SDLK_e);
-    key("E", SDLK_e);
-    key("Q", SDLK_q);
+    label(29, SDLK_E);
+    key("E", SDLK_E);
+    key("Q", SDLK_Q);
     label(6, SDLK_F2);
     key("F2", SDLK_F2);
   }

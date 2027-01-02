@@ -37,6 +37,7 @@ class FrameCapture {
     int pose_steps;
     double device, submit_device, draw;
     std::uint32_t frame_id;
+    int output_rate{}, output_frames{};
   };
 
   std::vector<LiveFrame> live_;

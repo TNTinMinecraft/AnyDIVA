@@ -538,13 +538,13 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
   }
   // 6F846D 的备用方向键只在开始设置生效。G 保留在选曲页作为快速演奏。
   if (page_ == Page::kStart) {
-    if (key == SDLK_w || key == SDLK_y)
+    if (key == SDLK_W || key == SDLK_Y)
       key = SDLK_UP;
-    else if (key == SDLK_s || key == SDLK_h)
+    else if (key == SDLK_S || key == SDLK_H)
       key = SDLK_DOWN;
-    else if (key == SDLK_a || (key == SDLK_g && setting_focus_))
+    else if (key == SDLK_A || (key == SDLK_G && setting_focus_))
       key = SDLK_LEFT;
-    else if (key == SDLK_d || key == SDLK_j)
+    else if (key == SDLK_D || key == SDLK_J)
       key = SDLK_RIGHT;
   }
   if (key == SDLK_ESCAPE) {
@@ -589,7 +589,7 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
           : key == SDLK_DOWN || key == SDLK_RIGHT ? 1
                                                   : 0;
   bool vertical = key == SDLK_UP || key == SDLK_DOWN;
-  if (page_ == Page::kPlaylist && (key == SDLK_INSERT || key == SDLK_n)) {
+  if (page_ == Page::kPlaylist && (key == SDLK_INSERT || key == SDLK_N)) {
     StartRegistration();
     return;
   }
@@ -603,8 +603,8 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
     selection_moved_ = Now();
   } else if (page_ == Page::kPlaylist && !library_.queue_.empty()) {
     int n = int(library_.queue_.size());
-    if (key == SDLK_q || key == SDLK_e)
-      MoveQueueItem(key == SDLK_q ? -1 : 1);
+    if (key == SDLK_Q || key == SDLK_E)
+      MoveQueueItem(key == SDLK_Q ? -1 : 1);
     else if (d) {
       queue_index_ = (queue_index_ + n + d) % n;
       follow_queue_ = true;
@@ -617,7 +617,7 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
               : std::clamp(queue_index_ + (key == SDLK_PAGEUP ? -8 : 8), 0,
                            n - 1);
       follow_queue_ = true;
-    } else if (key == SDLK_DELETE || key == SDLK_a) {
+    } else if (key == SDLK_DELETE || key == SDLK_A) {
       library_.registrations_.erase(library_.queue_[queue_index_]);
       library_.queue_.erase(library_.queue_.begin() + queue_index_);
       queue_index_ = std::clamp(queue_index_, 0, std::max(0, n - 2));
@@ -633,19 +633,19 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
     else if ((key == SDLK_PAGEUP || key == SDLK_PAGEDOWN) &&
              SettingAt(setting_focus_) == Setting::kPracticeStart)
       ChangeSetting(setting_focus_, key == SDLK_PAGEUP ? -10 : 10);
-    else if ((key == SDLK_g || key == SDLK_v || key == SDLK_t) &&
+    else if ((key == SDLK_G || key == SDLK_V || key == SDLK_T) &&
              !registering_) {
       setting_focus_ = 0;
-      play_mode_ = key == SDLK_g ? 0 : key == SDLK_v ? 1 : 2;
+      play_mode_ = key == SDLK_G ? 0 : key == SDLK_V ? 1 : 2;
       focus_changed_ = Now();
-    } else if (key == SDLK_o)
+    } else if (key == SDLK_O)
       OpenExtendedOptions();
-    else if (key == SDLK_r)
+    else if (key == SDLK_R)
       OpenCustom();
     else if (key == SDLK_SLASH)
       ShowHint(
           "↑↓ 选择    ←→ 切换    R 选人    F3 画风    F4 服装    O 设置    F7 菜单");
-    else if (key == SDLK_c)
+    else if (key == SDLK_C)
       SelectVocal(1);
   } else if (page_ == Page::kSongs) {
     int n = int(library_.view_.size());
@@ -659,21 +659,21 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
       SelectSong(library_.index_ + (key == SDLK_PAGEUP ? -8 : 8));
     else if (key == SDLK_HOME || key == SDLK_END)
       SelectSong(key == SDLK_HOME ? 0 : n - 1);
-    else if (key == SDLK_q || key == SDLK_e)
-      StepFilter(key == SDLK_e ? 1 : -1);
-    else if (key == SDLK_f || key == SDLK_t) {
+    else if (key == SDLK_Q || key == SDLK_E)
+      StepFilter(key == SDLK_E ? 1 : -1);
+    else if (key == SDLK_F || key == SDLK_T) {
       library_.sort_ = (library_.sort_ + 1) % selector::kSortCount;
       SetFilter(0);
       static constexpr const char* kSortLabels[]{
           "按角色排序",  "按五十音排序",       "按作者排序",
           "按 BPM 排序", "按当前难度星级排序", "按当前难度成绩排序"};
       ShowHint(kSortLabels[library_.sort_]);
-    } else if (key == SDLK_p) {
+    } else if (key == SDLK_P) {
       if (!library_.song_ || library_.song_->preview_length <= 0)
         ShowHint("此曲没有副歌试听片段");
       else
         library_.TogglePreview();
-    } else if (key == SDLK_b) {
+    } else if (key == SDLK_B) {
       if (library_.category_ == catalog::kPlaylist)
         SetFilter(0);
       else if (library_.queue_.empty())
@@ -692,17 +692,17 @@ void RomMenu::State::HandleKey(SDL_Keycode key) {
           library_.category_ != catalog::kFavorites)
         filter_tab_ = 0;
       ShowHint(library_.favorites_.contains(id) ? "已收藏" : "已取消收藏");
-    } else if (key == SDLK_a) {
+    } else if (key == SDLK_A) {
       library_.ToggleQueue();
       ShowHint("歌单    " + std::to_string(library_.queue_.size()) + " 首");
-    } else if (key == SDLK_r)
+    } else if (key == SDLK_R)
       OpenCustom();
     else if (key == SDLK_SLASH)
       ShowHint(
           "P 试听    F1 收藏    A 歌单    T 排序    R 选人    F3 画风    F4 服装    F7 菜单    Ctrl+F 搜索");
-    else if (key == SDLK_o)
+    else if (key == SDLK_O)
       OpenExtendedOptions();
-    else if (key == SDLK_g || key == SDLK_v) {
+    else if (key == SDLK_G || key == SDLK_V) {
       GoToPage(Page::kStart);
       HandleKey(key);
     }

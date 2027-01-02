@@ -118,7 +118,7 @@ void RomMenu::State::HitKey(SDL_Keycode key) {
       StopHitPreview();
       library_.MenuOperation("se_ft_sys_select_01");
       s.changed = Now();
-    } else if (accept || key == SDLK_t) {
+    } else if (accept || key == SDLK_T) {
       s.index = FindOption(s.choices[s.category], selected[s.category]);
       if (accept) {
         s.browsing = true;
@@ -144,7 +144,7 @@ void RomMenu::State::HitKey(SDL_Keycode key) {
     MoveHit(int(s.choices[s.category].size()) - 1, 0);
   else if (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)
     MoveHit(s.index + (key == SDLK_PAGEUP ? -9 : 9), 0);
-  else if (key == SDLK_t)
+  else if (key == SDLK_T)
     PreviewHit();
 }
 

@@ -610,12 +610,12 @@ void RomMenu::State::CustomKey(SDL_Keycode key) try {
     }
     return;
   }
-  if (key == SDLK_r) {
+  if (key == SDLK_R) {
     GoToPage(Page::kSongs);
     return;
   }
   // S / P 只替换草稿。确认时沿用衣橱的保存范围，取消时保留进入前的手工阵容。
-  if (key == SDLK_F6 || key == SDLK_s || key == SDLK_p) {
+  if (key == SDLK_F6 || key == SDLK_S || key == SDLK_P) {
     library_.OpenCast(true);
     if (library_.show_cast_) {
       library_.cast_editor_.Key(SDLK_1 + c.slots[c.part], false);
@@ -629,17 +629,17 @@ void RomMenu::State::CustomKey(SDL_Keycode key) try {
     PrepareCustomChoice(true);
     return;
   }
-  if (c.step == CustomStep::kList && key == SDLK_t &&
+  if (c.step == CustomStep::kList && key == SDLK_T &&
       c.section != CustomSection::kShirt) {
     c.filter = static_cast<CustomFilter>((int(c.filter) + 1) % 3);
     RefreshCustomList(false);
     library_.MenuOperation("se_ft_sys_select_01");
     return;
   }
-  if (c.step == CustomStep::kList && key == SDLK_x &&
+  if (c.step == CustomStep::kList && key == SDLK_X &&
       c.section == CustomSection::kShirt)
     return OpenShirtEditor();
-  if (c.step == CustomStep::kList && key == SDLK_b) {
+  if (c.step == CustomStep::kList && key == SDLK_B) {
     if (CanPurchase()) {
       PrepareCustomChoice(false);
       c.answer = 2;
@@ -649,11 +649,11 @@ void RomMenu::State::CustomKey(SDL_Keycode key) try {
     return;
   }
   // 69B7B8–69B800 的 G、J 与 Q、E 走相同的上一个和下一个演出位。
-  if (key == SDLK_g)
-    key = SDLK_q;
-  if (key == SDLK_j)
-    key = SDLK_e;
-  if (key == SDLK_q || key == SDLK_e || key == SDLK_TAB ||
+  if (key == SDLK_G)
+    key = SDLK_Q;
+  if (key == SDLK_J)
+    key = SDLK_E;
+  if (key == SDLK_Q || key == SDLK_E || key == SDLK_TAB ||
       (key >= SDLK_1 && key <= SDLK_6)) {
     if (key >= SDLK_1 && key <= SDLK_6) {
       auto it = std::find(c.slots.begin(), c.slots.end(), int(key - SDLK_1));
@@ -661,7 +661,7 @@ void RomMenu::State::CustomKey(SDL_Keycode key) try {
         return;
       c.part = int(it - c.slots.begin());
     } else
-      c.part = Wrap(c.part + (key == SDLK_q ? -1 : 1), int(c.slots.size()));
+      c.part = Wrap(c.part + (key == SDLK_Q ? -1 : 1), int(c.slots.size()));
     RefreshCustomLabels();
     if (c.step == CustomStep::kList)
       RefreshCustomList(true);

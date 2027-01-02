@@ -518,25 +518,25 @@ struct CastEditor::Draft {
       clothes = equipment || !clothes;
       equipment = false;
       Locate();
-    } else if (k == SDLK_h || (!equipment && !clothes &&
+    } else if (k == SDLK_H || (!equipment && !clothes &&
                                (k == SDLK_PAGEUP || k == SDLK_PAGEDOWN))) {
       equipment = !equipment;
       Locate();
-    } else if (k == SDLK_t) {
+    } else if (k == SDLK_T) {
       ChooseShirt((ShirtSlot(Current()) + 1) % kShirtSlots);
     } else if (k == SDLK_TAB) {
       slot = (slot + 1) % int(slots.size());
       Locate();
     } else if (k >= SDLK_1 && k <= SDLK_6) {
-      auto it = std::find(slots.begin(), slots.end(), k - SDLK_1);
+      auto it = std::find(slots.begin(), slots.end(), int(k - SDLK_1));
       if (it != slots.end()) {
         slot = int(it - slots.begin());
         Locate();
       }
     } else if (k == SDLK_HOME)
       Locate();
-    else if (k == SDLK_s || k == SDLK_p || k == SDLK_DELETE)
-      SetLineup(k == SDLK_s);
+    else if (k == SDLK_S || k == SDLK_P || k == SDLK_DELETE)
+      SetLineup(k == SDLK_S);
     else if (k == SDLK_BACKSPACE) {
       edits[slot] = "-";
       Update();

@@ -5,7 +5,7 @@
 #include <array>
 #include <stdexcept>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "resources/asset_io.h"
 
@@ -13,13 +13,13 @@ namespace anydiva::android {
 namespace {
 // SDL attaches the calling thread. Release local references even on a long-lived SDL_main thread.
 struct Activity {
-  JNIEnv* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+  JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
   jobject object = nullptr;
 
   Activity() {
     if (!env || env->PushLocalFrame(12) < 0)
       throw std::runtime_error("无法访问 Android 运行环境");
-    object = static_cast<jobject>(SDL_AndroidGetActivity());
+    object = static_cast<jobject>(SDL_GetAndroidActivity());
   }
 
   ~Activity() { env->PopLocalFrame(nullptr); }
@@ -102,7 +102,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_github_anydiva_MainActivity_directoryResult(JNIEnv*, jobject,
                                                     jboolean granted) {
   SDL_Event event{};
-  event.type = SDL_USEREVENT;
+  event.type = SDL_EVENT_USER;
   event.user.code = granted;
   SDL_PushEvent(&event);
 }

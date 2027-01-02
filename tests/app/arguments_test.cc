@@ -330,6 +330,10 @@ void Invalid() {
               sync.options.trace_volume == prefs->stage_volume &&
               silent.options.muted && silent.options.trace_volume == 0.f,
           "Sync audio must respect stage volume and explicit mute");
+  Require(sync.options.NeedsAudioOutput() && silent.options.NeedsAudioOutput() &&
+              !Parse({"--pv", "600", "--mute"}).options.NeedsAudioOutput() &&
+              !Parse({"--check-flow"}).options.NeedsAudioOutput(),
+          "Muted sync needs a device before background song loading");
   Rejects([] { Parse({"--trace-sync"}); });
   Rejects([] { Parse({"--pv", "600", "--trace-sync", "--start", "1"}); });
   Rejects([] { Parse({"--pv", "600", "--trace-sync", "--backend", "noop"}); });

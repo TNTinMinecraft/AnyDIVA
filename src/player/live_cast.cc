@@ -82,8 +82,8 @@ void LiveCast::Resume() {
 }
 
 bool LiveCast::HandleKey(const SDL_KeyboardEvent& event, Library& library) {
-  const auto key = event.keysym.sym;
-  const bool press = event.type == SDL_KEYDOWN;
+  const auto key = event.key;
+  const bool press = event.type == SDL_EVENT_KEY_DOWN;
   if (job_) {
     if (press && key == SDLK_ESCAPE)
       job_->cancelled = true;
@@ -112,11 +112,11 @@ bool LiveCast::HandleKey(const SDL_KeyboardEvent& event, Library& library) {
     else if (press && key == SDLK_F7)
       preview_requested_ = true;
     else if (press)
-      library.Key(key, event.keysym.mod & KMOD_CTRL);
+      library.Key(key, event.mod & SDL_KMOD_CTRL);
     return true;
   }
   // Ctrl+F4 保留给管线，调试窗口已打开时普通 F4 用于翻页。
-  const bool clothes = key == SDLK_F4 && !(event.keysym.mod & KMOD_CTRL) &&
+  const bool clothes = key == SDLK_F4 && !(event.mod & SDL_KMOD_CTRL) &&
                        !(show_.debug && show_.show_panels);
   if (!press || (key != SDLK_F3 && !clothes))
     return false;

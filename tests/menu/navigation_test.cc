@@ -91,18 +91,18 @@ void TestLiveCast(const Rom& rom, const Options& defaults, Scores& scores) {
   Check(p.style != initial_style && !library.Casting(),
         "Selector F3 must switch rendering style");
   library.Key(SDLK_F3, false);
-  library.Key(SDLK_r, false);
+  library.Key(SDLK_R, false);
   Check(library.MenuPage() == "custom" && !library.Casting(),
         "R did not open ROM custom");
   // 单曲自定义的两个快捷键都只准备草稿。PV832 推荐 173 号衣装，角色标准为 001。
-  library.Key(SDLK_p, false);
+  library.Key(SDLK_P, false);
   Check(library.Casting(), "PV recommendation did not open a draft");
   frame();
   const auto recommended = frame("应用");
   Check(recommended && recommended->empty(),
         "PV recommendation retained a manual override");
   library.CommitLiveCast(832, *recommended);
-  library.Key(SDLK_s, false);
+  library.Key(SDLK_S, false);
   Check(library.Casting(), "Standard lineup did not open a draft");
   frame();
   library.StorePreferences();
@@ -259,7 +259,7 @@ void TestLiveCast(const Rom& rom, const Options& defaults, Scores& scores) {
         "Changing another song changed the active song");
   Check(library.OpenLiveCast(*duet, *duet_standard), "Reopen duet lineup");
   frame();
-  key(SDLK_p);
+  key(SDLK_P);
   key(SDLK_ESCAPE);
   Check(!frame() && !library.Casting(), "Cancel PV recommendation");
   library.StorePreferences();
@@ -453,7 +453,7 @@ void TestLiveCast(const Rom& rom, const Options& defaults, Scores& scores) {
   frame();
   Check(!library.Casting() && nav.Page() == "start",
         "Closing the wardrobe dismissed start settings");
-  nav.Key(SDLK_r);
+  nav.Key(SDLK_R);
   Check(nav.Page() == "custom" && !library.Casting(),
         "Start window ignored the actor shortcut");
   nav.Key(SDLK_ESCAPE);
@@ -506,7 +506,7 @@ void TestSavedCast(const Rom& rom, const Options& defaults, Scores& scores) {
   p = Preferences::Load(file);
   {
     Library l(rom, o, scores);
-    l.Key(SDLK_v, false);
+    l.Key(SDLK_V, false);
     l.Key(SDLK_RETURN, false);
     auto req = l.Take();
     Check(req && req->cast == repaired,
@@ -641,7 +641,7 @@ void TestLaunchRecovery(const Rom& full, const Options& defaults,
   Library library(subset, o, scores);
   auto key = [&](SDL_Keycode code) { library.Key(code, false); };
   auto launch = [&] {
-    key(SDLK_v);
+    key(SDLK_V);
     key(SDLK_RETURN);
   };
 
@@ -673,10 +673,10 @@ void TestLaunchRecovery(const Rom& full, const Options& defaults,
   key(SDLK_F5);
   Check(library.GalleryOpen(), "Could not enter gallery after retry");
   key(SDLK_ESCAPE);
-  key(SDLK_p);
+  key(SDLK_P);
   Check(!library.GalleryOpen() && library.error.empty(),
         "Gallery left the selector audio suspended");
-  key(SDLK_p);
+  key(SDLK_P);
 
   // 仅替换内存中这首歌的路径，确认缺少必需文件时可重试，原始 ROM 不作改动。
   auto& song = subset.songs.back();
@@ -836,11 +836,11 @@ void TestPartialMount(const Rom& full, const Options& defaults, Scores& scores,
     Check(p.track_by_pv.at(45) == 1 && p.track_by_pv.at(missing) == 1 &&
               p.cast_by_pv.at(missing) == "MIK:001",
           "Absent track or legacy PV settings lost");
-    l.Key(SDLK_a, false);
+    l.Key(SDLK_A, false);
     l.StorePreferences();
     Check(p.playlist == std::vector<int>({missing, 832}),
           "Removing a visible song deleted a hidden song");
-    l.Key(SDLK_a, false);
+    l.Key(SDLK_A, false);
     l.StorePreferences();
     l.StorePreferences();
     Check(p.playlist == std::vector<int>({missing, 832, 45}),
@@ -875,7 +875,7 @@ void TestPartialMount(const Rom& full, const Options& defaults, Scores& scores,
   o.pv = missing;
   Library l(one, o, scores);
   l.Key(SDLK_RETURN, false);
-  l.Key(SDLK_c, false);
+  l.Key(SDLK_C, false);
   l.StorePreferences();
   l.StorePreferences();
   Check(!p.track_by_pv.contains(missing) && p.alternate_track == 0,
@@ -1085,7 +1085,7 @@ void TestRomNavigation(const Rom& rom, const Options& defaults,
       return p.pv;
     };
     key(SDLK_F1);
-    key(SDLK_e);
+    key(SDLK_E);
     key(SDLK_DOWN);
     Check(selected() == 832 && p.favorites == std::vector<int>{832} &&
               p.playlist.size() == 3,
@@ -1093,18 +1093,18 @@ void TestRomNavigation(const Rom& rom, const Options& defaults,
     key(SDLK_F1);
     Check(selected() == 832 && p.favorites.empty() && p.playlist.size() == 3,
           "Last favorite lost selection");
-    key(SDLK_b);
+    key(SDLK_B);
     key(SDLK_HOME);
     Check(selected() == 832 && p.selector_theme == 1,
           "Playlist starts in playback order and preserves BGM");
     key(SDLK_DOWN);
     Check(selected() == 45, "Playlist order is independent of PV number");
-    key(SDLK_a);
+    key(SDLK_A);
     Check(selected() == 203, "Removing a song selects the next playlist item");
-    key(SDLK_a);
+    key(SDLK_A);
     Check(selected() == 832,
           "Removing the last item preserves the previous selection");
-    key(SDLK_a);
+    key(SDLK_A);
     Check(selected() == 832 && p.playlist.empty(),
           "Empty playlist filter returns to all songs");
     key(SDLK_DOWN);
@@ -1156,11 +1156,11 @@ void TestRomNavigation(const Rom& rom, const Options& defaults,
     Check(!nav.Pointer(50, 1045, 0, true, false),
           "Hidden footer button intercepted the playlist");
     nav.Key(SDLK_END);
-    nav.Key(SDLK_a);
+    nav.Key(SDLK_A);
     l.StorePreferences();
     Check(p.playlist == std::vector<int>({832, 45}),
           "End and L3 must remove only the final item");
-    nav.Key(SDLK_q);
+    nav.Key(SDLK_Q);
     l.StorePreferences();
     Check(p.playlist == std::vector<int>({45, 832}),
           "Playlist move did not follow selected row");
@@ -1287,7 +1287,7 @@ void Test(const fs::path& source, const fs::path& temporary) {
     Check(p.menu == "rom" && l.MenuPage() == "songs", "F7 returns to selector");
     l.Key(SDLK_RETURN, false);
     l.Key(SDLK_KP_ENTER, false);
-    l.Key(SDLK_g, false);
+    l.Key(SDLK_G, false);
     l.Key(SDLK_ESCAPE, false);
     l.StorePreferences();
     Check(l.MenuPage() == "start" && !l.Take() && p.play_mode == 2,
@@ -1380,7 +1380,7 @@ void Test(const fs::path& source, const fs::path& temporary) {
     Library l(rom, check_menu, scores);
     RomMenu nav(l, true);
     nav.Key(SDLK_RETURN);
-    nav.Key(SDLK_g);
+    nav.Key(SDLK_G);
     nav.Key(SDLK_DOWN);
     nav.Key(SDLK_RETURN);
     Check(nav.Page() == "start" && !l.Take(),
@@ -1392,7 +1392,7 @@ void Test(const fs::path& source, const fs::path& temporary) {
           "Insurance wrongly switched to practice");
     l.ResumeMenu();
     nav.Key(SDLK_RETURN);
-    nav.Key(SDLK_t);
+    nav.Key(SDLK_T);
     nav.Key(SDLK_RETURN);
     auto practice = l.Take();
     Check(practice && practice->mode == Mode::kPractice && !practice->no_fail,

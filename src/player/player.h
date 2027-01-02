@@ -56,6 +56,8 @@ struct Options {
   bool trace_sync{};    ///< 从头到尾记录 MV，静音时仍使用真实音频设备。
   float trace_volume{1.f};  ///< 只读取演出音量，整曲检查不持有可写的玩家偏好。
   bool Tracing() const { return trace_sync || trace_frames > 0; }
+  // 整曲静音检查仍要测量真实出队。普通静音和离线检查无需打开设备。
+  bool NeedsAudioOutput() const { return !check && (!muted || trace_sync); }
   int test_scale{};  ///< 仅供显示诊断指定逻辑尺寸到像素的倍率。零使用实际屏幕。
   /// 连续抽帧的渲染频率，与 ROM 动画和物理的固定步长相互独立。
   double capture_fps = 60;

@@ -88,15 +88,15 @@ void Show::SwitchPanels() {
 }
 
 void Show::Event(const SDL_KeyboardEvent& e, Renderer& renderer) {
-  bool press = e.type == SDL_KEYDOWN;
-  auto key = e.keysym.sym;
+  bool press = e.type == SDL_EVENT_KEY_DOWN;
+  auto key = e.key;
   if (press && !(key >= SDLK_F1 && key <= SDLK_F12) &&
       ImGui::GetIO().WantTextInput)
     return;
   if (press && !e.repeat) {
     if (key == SDLK_F1) {
       // Ctrl+F1 直达叠加页，即使窗口已打开也不会把它关闭。
-      const bool overlay_page = (e.keysym.mod & KMOD_CTRL) != 0;
+      const bool overlay_page = (e.mod & SDL_KMOD_CTRL) != 0;
       debug = overlay_page || !show_panels || !debug;
       if (overlay_page)
         playback.tab = 8;
@@ -111,17 +111,16 @@ void Show::Event(const SDL_KeyboardEvent& e, Renderer& renderer) {
       SwitchPanels();
       return;
     }
-    if (key == SDLK_F4 && (e.keysym.mod & KMOD_CTRL)) {
+    if (key == SDLK_F4 && (e.mod & SDL_KMOD_CTRL)) {
       pipeline = !show_panels || !pipeline;
       show_panels = true;
       return;
     }
     if ((key == SDLK_F4 || key == SDLK_TAB) && debug && show_panels) {
-      playback.tab =
-          (playback.tab + ((e.keysym.mod & KMOD_SHIFT) ? 13 : 1)) % 14;
+      playback.tab = (playback.tab + ((e.mod & SDL_KMOD_SHIFT) ? 13 : 1)) % 14;
       return;
     }
-    if (key == SDLK_F6 && (e.keysym.mod & KMOD_SHIFT)) {
+    if (key == SDLK_F6 && (e.mod & SDL_KMOD_SHIFT)) {
       renderer.CycleMsaa();
       const int samples = renderer.CurrentMsaa();
       Announce(samples ? "MSAA " + std::to_string(samples) + "x" : "MSAA 关闭");
@@ -143,7 +142,7 @@ void Show::Event(const SDL_KeyboardEvent& e, Renderer& renderer) {
       return;
     }
     if (key == SDLK_F12) {
-      playback.ToggleTool((e.keysym.mod & KMOD_CTRL) != 0, show_panels);
+      playback.ToggleTool((e.mod & SDL_KMOD_CTRL) != 0, show_panels);
       return;
     }
     // 数字键仅在图层页生效，避免查看其它分页时无提示地隐藏演员或舞台。
@@ -173,7 +172,7 @@ void Show::Event(const SDL_KeyboardEvent& e, Renderer& renderer) {
     if (game && audio->Paused()) {
       if (key == SDLK_UP || key == SDLK_DOWN)
         pause_choice = (pause_choice + (key == SDLK_DOWN ? 1 : 4)) % 5;
-      if (key == SDLK_r)
+      if (key == SDLK_R)
         Retry();
       else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
         Action(hud->Activate(pause_choice));
@@ -181,11 +180,11 @@ void Show::Event(const SDL_KeyboardEvent& e, Renderer& renderer) {
       return;
     }
     if (!game) {
-      if (key == SDLK_c)
+      if (key == SDLK_C)
         fixed = !fixed;
-      if (key == SDLK_l)
+      if (key == SDLK_L)
         lyrics = !lyrics;
-      if (key == SDLK_h) {
+      if (key == SDLK_H) {
         if (dragging_time && resume_after_drag)
           Pause(false);
         dragging_time = resume_after_drag = false;
@@ -197,7 +196,7 @@ void Show::Event(const SDL_KeyboardEvent& e, Renderer& renderer) {
     }
   }
   if (!game && press)
-    Navigate(key, e.keysym.mod);
+    Navigate(key, e.mod);
 }
 
 // 设备层已经按原版映射合并了边沿。方向共用同一个来源时，必须同时保留在各路 HOLD 中。
@@ -268,16 +267,17 @@ void Show::AdvanceRhythm(double time) {
   }
 }
 
-void Show::Navigate(SDL_Keycode key, Uint16 modifiers) {
+void Show::Navigate(SDL_Keycode key, SDL_Keymod modifiers) {
   const bool inspecting = debug && show_panels;
   const double t = audio->Time();
   double target = -1;
   if (key == SDLK_LEFT || key == SDLK_RIGHT) {
     const int direction = key == SDLK_RIGHT ? 1 : -1;
-    if (inspecting && !(modifiers & (KMOD_SHIFT | KMOD_CTRL)))
+    if (inspecting && !(modifiers & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL)))
       target = playback.navigation.StepFrame(t, direction);
     else {
-      const double step = inspecting && !(modifiers & KMOD_SHIFT) ? 1.0 : 5.0;
+      const double step =
+          inspecting && !(modifiers & SDL_KMOD_SHIFT) ? 1.0 : 5.0;
       target = std::max(0., t + direction * step);
     }
   } else if (inspecting && (key == SDLK_UP || key == SDLK_DOWN)) {
@@ -296,8 +296,8 @@ void Show::Navigate(SDL_Keycode key, Uint16 modifiers) {
 
 void Show::LiveEvent(const SDL_KeyboardEvent& e, Renderer& renderer,
                      Library& library) {
-  const bool press = e.type == SDL_KEYDOWN;
-  const auto key = e.keysym.sym;
+  const bool press = e.type == SDL_EVENT_KEY_DOWN;
+  const auto key = e.key;
   // 同一批 SDL 事件里的后续按键不能越过重试请求再次启动时钟。
   if (restart_pending)
     return;

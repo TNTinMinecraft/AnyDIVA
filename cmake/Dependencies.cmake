@@ -2,7 +2,7 @@
 if(CMAKE_SCRIPT_MODE_FILE)
   cmake_minimum_required(VERSION 3.24)
   option(ANYDIVA_DESKTOP "Also prefetch desktop sources" ON)
-  option(ANYDIVA_DESKTOP_PROBE_ONLY "Only prefetch SDL2 and bgfx" OFF)
+  option(ANYDIVA_DESKTOP_PROBE_ONLY "Only prefetch SDL3 and bgfx" OFF)
   option(ANYDIVA_PREFETCH_UCRT64 "Include the MinGW UCRT64 libvpx package" ${WIN32})
   option(ANYDIVA_PREFETCH_ANDROID "Include sources for the Android player" OFF)
   if(ANYDIVA_PREFETCH_ANDROID)
@@ -56,14 +56,39 @@ function(anydiva_github path repository revision sha256)
     "https://codeload.github.com/${repository}/tar.gz/${revision}" "${sha256}")
 endfunction()
 
-# Android Java 和 C++ 必须使用同一版 SDL。Gradle 在编译宿主前只提取 Java 源码。
+# Android Java、C++ 和 APK 内的许可声明使用同一份 SDL 归档。
 if(NOT CMAKE_SCRIPT_MODE_FILE OR ANYDIVA_DESKTOP OR ANYDIVA_SDL_JAVA_DIR)
-  anydiva_github(sdl libsdl-org/SDL release-2.32.8
-    dd35e05644ae527848d02433bec24dd0ea65db59faecf1a0e5d1880c533dac2c)
+  set(_sdl_tag release-3.4.22)
+  anydiva_github(sdl3 libsdl-org/SDL ${_sdl_tag}
+    57f2e10625fcc9190e3393d1c28dc9162e86c72414c50fff679d3e3c3519c349)
 endif()
 if(CMAKE_SCRIPT_MODE_FILE AND ANYDIVA_SDL_JAVA_DIR)
-  file(ARCHIVE_EXTRACT INPUT "${ANYDIVA_ARCHIVE_DIR}/sdl.tar.gz"
-    DESTINATION "${ANYDIVA_SDL_JAVA_DIR}" PATTERNS "*/android-project/app/src/main/java/org/libsdl/app/*.java")
+  # Kotlin 和 Android Studio 按包名从注册的源码根查找 SDLActivity。
+  # 仅移动本次从已校验归档解出的文件，重复执行时直接覆盖同名源文件。
+  set(_package org/libsdl/app)
+  set(_java SDL-${_sdl_tag}/android-project/app/src/main/java/${_package})
+  set(_patterns "${_java}/*.java")
+  if(ANYDIVA_SDL_ASSETS_DIR)
+    set(_license "SDL-${_sdl_tag}/LICENSE.txt")
+    list(APPEND _patterns "${_license}")
+  endif()
+  file(ARCHIVE_EXTRACT INPUT "${ANYDIVA_ARCHIVE_DIR}/sdl3.tar.gz"
+    DESTINATION "${ANYDIVA_SDL_JAVA_DIR}" PATTERNS ${_patterns})
+  if(NOT EXISTS "${ANYDIVA_SDL_JAVA_DIR}/${_java}/SDLActivity.java")
+    message(FATAL_ERROR "Missing SDL3 Java sources in ${_java}")
+  endif()
+  file(MAKE_DIRECTORY "${ANYDIVA_SDL_JAVA_DIR}/${_package}")
+  file(GLOB _files RELATIVE "${ANYDIVA_SDL_JAVA_DIR}/${_java}"
+    "${ANYDIVA_SDL_JAVA_DIR}/${_java}/*.java")
+  foreach(_file IN LISTS _files)
+    file(RENAME "${ANYDIVA_SDL_JAVA_DIR}/${_java}/${_file}"
+                "${ANYDIVA_SDL_JAVA_DIR}/${_package}/${_file}")
+  endforeach()
+  if(ANYDIVA_SDL_ASSETS_DIR)
+    file(MAKE_DIRECTORY "${ANYDIVA_SDL_ASSETS_DIR}")
+    file(RENAME "${ANYDIVA_SDL_JAVA_DIR}/${_license}"
+                "${ANYDIVA_SDL_ASSETS_DIR}/SDL3.txt")
+  endif()
   return()
 endif()
 

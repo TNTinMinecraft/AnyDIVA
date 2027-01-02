@@ -1,6 +1,5 @@
 #include "platform/runtime.h"
 
-#include <ratio>
 #include <thread>
 
 #ifdef _WIN32
@@ -53,12 +52,7 @@ std::optional<std::uint64_t> ResidentBytes() noexcept {
 }
 
 WaitTimer::WaitTimer() noexcept {
-#ifdef _WIN32
-  // 旧版 Windows 可拒绝高精度标志。失败时不改变系统全局计时精度。
-  handle_ = CreateWaitableTimerExW(nullptr, nullptr,
-                                  CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                  TIMER_MODIFY_STATE | SYNCHRONIZE);
-#elif defined(__APPLE__)
+#ifdef __APPLE__
   queue_ = kqueue();
   if (queue_ >= 0)
     fcntl(queue_, F_SETFD, FD_CLOEXEC);
@@ -66,29 +60,14 @@ WaitTimer::WaitTimer() noexcept {
 }
 
 WaitTimer::~WaitTimer() {
-#ifdef _WIN32
-  if (handle_)
-    CloseHandle(handle_);
-#elif defined(__APPLE__)
+#ifdef __APPLE__
   if (queue_ >= 0)
     close(queue_);
 #endif
 }
 
 void WaitTimer::SleepUntil(std::chrono::steady_clock::time_point deadline) {
-#ifdef _WIN32
-  const auto now = std::chrono::steady_clock::now();
-  if (deadline <= now)
-    return;
-  // Windows 负值表示相对时间，单位为 100 ns。周期为零，句柄可复用。
-  using Unit = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
-  LARGE_INTEGER due{};
-  due.QuadPart = -std::chrono::ceil<Unit>(deadline - now).count();
-  if (handle_ &&
-      SetWaitableTimer(handle_, &due, 0, nullptr, nullptr, FALSE) &&
-      WaitForSingleObject(handle_, INFINITE) == WAIT_OBJECT_0)
-    return;
-#elif defined(__APPLE__)
+#ifdef __APPLE__
   // 仅在演出等待下一拍时申请一次低合并延迟的定时事件。普通 sleep 在
   // macOS 上可能与后续唤醒合并，导致每帧稳定多等约一毫秒。
   const auto remaining = std::chrono::ceil<std::chrono::nanoseconds>(

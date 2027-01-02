@@ -3,8 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string_view>
 
-#include <SDL_syswm.h>
+#include <SDL3/SDL.h>
 
 namespace anydiva::platform {
 namespace {
@@ -31,14 +32,42 @@ bgfx::RendererType::Enum RendererType(const std::string& name) {
 }
 }  // namespace
 
+bool AndroidSurfaceChanged(SDL_Window* window) {
+  const auto props = SDL_GetWindowProperties(window);
+  const auto* bound =
+      SDL_GetPointerProperty(props, kAndroidRenderWindow, nullptr);
+  return bound &&
+         bound != SDL_GetPointerProperty(
+                      props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr);
+}
+
 SDL_Window* CreateNativeWindow(const char* title, int width, int height,
-                               std::uint32_t flags, bool high_dpi) {
-#ifdef SDL_VIDEO_DRIVER_COCOA
-  if (high_dpi)
-    flags |= SDL_WINDOW_ALLOW_HIGHDPI;
-#endif
-  auto* window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED,
-                                  SDL_WINDOWPOS_CENTERED, width, height, flags);
+                               std::uint64_t flags, bool high_dpi) {
+  // bgfx 负责图形上下文。显式禁用 SDL3 的默认图形后端，避免 Cocoa
+  // 窗口自动启用 OpenGL 或 Android 提前占用 EGL Surface。
+  const auto props = SDL_CreateProperties();
+  if (!props)
+    throw std::runtime_error(SDL_GetError());
+  const bool configured =
+      SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
+                            title) &&
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER,
+                            width) &&
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER,
+                            height) &&
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER,
+                            SDL_WINDOWPOS_CENTERED) &&
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER,
+                            SDL_WINDOWPOS_CENTERED) &&
+      SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
+                            flags) &&
+      SDL_SetBooleanProperty(
+          props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, high_dpi) &&
+      SDL_SetBooleanProperty(
+          props, SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN,
+          true);
+  auto* window = configured ? SDL_CreateWindowWithProperties(props) : nullptr;
+  SDL_DestroyProperties(props);
   if (!window)
     throw std::runtime_error(SDL_GetError());
   return window;
@@ -46,9 +75,12 @@ SDL_Window* CreateNativeWindow(const char* title, int width, int height,
 
 WindowMetrics MeasureWindow(SDL_Window* window, int test_scale) {
   WindowMetrics size;
-  SDL_GetWindowSize(window, &size.width, &size.height);
+  if (!SDL_GetWindowSize(window, &size.width, &size.height))
+    throw std::runtime_error(SDL_GetError());
   if (test_scale == 0) {
-    SDL_GetWindowSizeInPixels(window, &size.pixel_width, &size.pixel_height);
+    if (!SDL_GetWindowSizeInPixels(window, &size.pixel_width,
+                                   &size.pixel_height))
+      throw std::runtime_error(SDL_GetError());
   } else {
     if (test_scale != 1 && test_scale != 2)
       throw std::invalid_argument("Expected test scale 1 or 2");
@@ -96,48 +128,50 @@ void ConfigureNativeWindow(SDL_Window* window, const std::string& backend,
     throw std::runtime_error("Invalid drawable size");
   init.swapChain.width = size.pixel_width;
   init.swapChain.height = size.pixel_height;
-  SDL_SysWMinfo info{};
-  SDL_VERSION(&info.version);
-  if (!SDL_GetWindowWMInfo(window, &info))
+  const auto props = SDL_GetWindowProperties(window);
+  const char* driver = SDL_GetCurrentVideoDriver();
+  if (!props || !driver)
     throw std::runtime_error(SDL_GetError());
 
-  // 同一份 SDL 可以同时启用 X11 和 Wayland，按当前窗口的实际驱动读取联合体。
+  // SDL3 的窗口属性由 SDL 持有。按运行时驱动区分同一构建中的 X11 和 Wayland。
+  const std::string_view system(driver);
+  const auto pointer = [props](const char* key) {
+    return SDL_GetPointerProperty(props, key, nullptr);
+  };
   init.platformData.type = bgfx::NativeWindowHandleType::Default;
-  init.swapChain.ndt = nullptr;
-  switch (info.subsystem) {
-#ifdef SDL_VIDEO_DRIVER_ANDROID
-    case SDL_SYSWM_ANDROID:
-      init.swapChain.nwh = info.info.android.window;
-      break;
-#endif
-#ifdef SDL_VIDEO_DRIVER_WINDOWS
-    case SDL_SYSWM_WINDOWS:
-      init.swapChain.nwh = info.info.win.window;
-      break;
-#endif
-#ifdef SDL_VIDEO_DRIVER_COCOA
-    case SDL_SYSWM_COCOA:
-      init.swapChain.nwh = info.info.cocoa.window;
-      break;
-#endif
-#ifdef SDL_VIDEO_DRIVER_X11
-    case SDL_SYSWM_X11:
-      init.swapChain.nwh = reinterpret_cast<void*>(info.info.x11.window);
-      init.swapChain.ndt = info.info.x11.display;
-      break;
-#endif
-#ifdef SDL_VIDEO_DRIVER_WAYLAND
-    case SDL_SYSWM_WAYLAND:
-      init.platformData.type = bgfx::NativeWindowHandleType::Wayland;
-      init.swapChain.nwh = info.info.wl.surface;
-      init.swapChain.ndt = info.info.wl.display;
-      break;
-#endif
-    default:
-      throw std::runtime_error("Unsupported SDL native window system");
+  auto& chain = init.swapChain;
+  chain.ndt = nullptr;
+  if (system == "windows") {
+    chain.nwh = pointer(SDL_PROP_WINDOW_WIN32_HWND_POINTER);
+  } else if (system == "cocoa") {
+    // bgfx 从 NSWindow 的 contentView 获取或创建 CAMetalLayer。
+    chain.nwh = pointer(SDL_PROP_WINDOW_COCOA_WINDOW_POINTER);
+  } else if (system == "android") {
+    // Surface 重建可能替换 SDL 的指针，优先使用宿主为此设备保留的那一代。
+    chain.nwh = pointer(kAndroidRenderWindow);
+    if (!chain.nwh)
+      chain.nwh = pointer(SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER);
+  } else if (system == "x11") {
+    const auto xid =
+        SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+    chain.nwh = reinterpret_cast<void*>(std::uintptr_t(xid));
+    chain.ndt = pointer(SDL_PROP_WINDOW_X11_DISPLAY_POINTER);
+  } else if (system == "wayland") {
+    init.platformData.type = bgfx::NativeWindowHandleType::Wayland;
+    chain.nwh = pointer(SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER);
+    chain.ndt = pointer(SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER);
+  } else if (init.type == bgfx::RendererType::Noop &&
+             (system == "dummy" || system == "offscreen")) {
+    // 无显示器的窗口测试只允许显式请求 Noop。
+    chain.nwh = nullptr;
+    return;
+  } else {
+    throw std::runtime_error(std::string("Unsupported SDL video driver: ") +
+                             driver);
   }
-  if (!init.swapChain.nwh)
-    throw std::runtime_error("SDL did not provide a native window handle");
+  if (!chain.nwh || ((system == "x11" || system == "wayland") && !chain.ndt))
+    throw std::runtime_error(std::string("Missing SDL native handle for ") +
+                             driver);
 }
 
 }  // namespace anydiva::platform

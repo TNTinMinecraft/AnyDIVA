@@ -211,7 +211,7 @@ void CheckRomResults(const Rom& rom) {
   io.AddMouseButtonEvent(0, false);
   hud.Reset();
   Check(frame(kStep) == 0 && hud.ResultPage() == 0 &&
-            hud.ResultKey(SDLK_ESCAPE) == 3 && hud.ResultKey(SDLK_r) == 2,
+            hud.ResultKey(SDLK_ESCAPE) == 3 && hud.ResultKey(SDLK_R) == 2,
         "Retry did not reset the result state");
   Check(hud.ResultKey(SDLK_SPACE) == 0 && hud.ResultPage() == 1 &&
             hud.ResultKey(SDLK_RETURN) == 0 && hud.ResultPage() == 2 &&
@@ -292,7 +292,7 @@ void CheckRankResult(const Rom& rom, Fixture& fixture) {
   advance();
   frame(kStep);
   frame(2.f);
-  Check(hud.RankEffectFrame() >= 0 && hud.ResultKey(SDLK_r) == 2,
+  Check(hud.RankEffectFrame() >= 0 && hud.ResultKey(SDLK_R) == 2,
         "Retry during rank animation");
   hud.Reset();
   Check(hud.ResultPage() == 0 && silent(), "Rank state survived reset");
@@ -427,7 +427,7 @@ void CheckGallery(const Rom& rom, const fs::path& dir) {
     gallery.Open(page, 0);
     for (bool alternate : {false, true}) {
       if (alternate)
-        gallery.Key(SDLK_f);
+        gallery.Key(SDLK_F);
       frame();
       const bool all = page == Page::kRecords && !alternate;
       const int last = all ? int(charts.size()) - 1 : 15;

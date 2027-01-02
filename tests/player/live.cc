@@ -2,13 +2,13 @@
 #include <iostream>
 #include <utility>
 
-#include <imgui_impl_sdl2.h>
-
 #include "actors/props.h"
 #include "app/input.h"
 #include "gameplay/hud.h"
 #include "gameplay/rhythm.h"
+#include "input_events.h"
 #include "pipeline/pipeline.h"
+#include "platform/window_input.h"
 #include "player/checks.h"
 #include "player/show.h"
 #include "player/show_load.h"
@@ -198,14 +198,10 @@ void TestLive(const Rom& rom, const Options& opts, Renderer& renderer,
     };
     // 发送完整按下、松开序列，复用玩家键位映射，禁止直接调用控制器内部提交。
     auto press = [&](SDL_Keycode code) {
-      for (auto type : {SDL_KEYDOWN, SDL_KEYUP}) {
+      for (bool down : {true, false}) {
         SDL_Event e{};
-        e.type = type;
-        e.key.timestamp = SDL_GetTicks();
-        e.key.state = type == SDL_KEYDOWN ? SDL_PRESSED : SDL_RELEASED;
-        e.key.keysym.sym = code;
-        e.key.keysym.scancode = SDL_GetScancodeFromKey(code);
-        ImGui_ImplSDL2_ProcessEvent(&e);
+        e.key = test_input::Key(code, down);
+        platform::ProcessUiEvent(e);
         for (auto& k : input.Process(e, LiveContext(&show, library)))
           show.LiveEvent(k, renderer, library);
       }

@@ -21,6 +21,7 @@ class MainActivity : SDLActivity() {
     @Volatile private var current: Uri? = null
     @Volatile private var picked: Uri? = null
 
+    // SDL3 is statically linked here. JNI_OnLoad registers its Java methods.
     override fun getLibraries() = arrayOf("anydiva_catalog")
 
     // 语言和 DLC 仅供旧版首次迁移，新设置统一由 C++ preferences.json 持有。

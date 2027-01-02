@@ -17,8 +17,6 @@
 #include <utility>
 #include <vector>
 
-#include <SDL.h>
-
 #define STB_VORBIS_HEADER_ONLY
 #include <stb_vorbis.c>
 
@@ -493,7 +491,7 @@ struct HitSound::State {
 
   fs::path rom_root;
   std::unique_ptr<RankSounds> rank;
-  SDL_AudioDeviceID device{};
+  SDL_AudioStream* stream{};
   std::array<Sample, std::size(kCues)> sounds;
   std::array<Voice, 16> voices{};
   Voice chain, loop;
@@ -501,8 +499,8 @@ struct HitSound::State {
   float gain = 1.f;
 
   ~State() {
-    if (device)
-      SDL_CloseAudioDevice(device);
+    if (stream)
+      SDL_DestroyAudioStream(stream);
   }
 
   // 装载阶段解码所选事件。音效包单独失败时保留其他事件及歌曲时钟。
@@ -543,13 +541,13 @@ struct HitSound::State {
 
   // SDL 串行化回调和主线程事件。静音实例没有设备，调用方负责顺序推进。
   void Lock() const {
-    if (device)
-      SDL_LockAudioDevice(device);
+    if (stream)
+      SDL_LockAudioStream(stream);
   }
 
   void Unlock() const {
-    if (device)
-      SDL_UnlockAudioDevice(device);
+    if (stream)
+      SDL_UnlockAudioStream(stream);
   }
 
   // 对应音效缺失时仍处理结束事件，避免上一条持续音残留。
@@ -611,18 +609,13 @@ struct HitSound::State {
   }
 
   // 在同一入口处理离线和实际回调。回调仅访问预解码样本与固定声部，不分配也不读盘。
-  static void SDLCALL Mix(void* userdata, Uint8* output, int bytes) noexcept {
-    auto& state = *static_cast<State*>(userdata);
-    if (bytes <= 0)
-      return;
-    std::memset(output, 0, size_t(bytes));
-    std::span<std::int16_t> stereo(reinterpret_cast<std::int16_t*>(output),
-                                   size_t(bytes) / 4 * 2);
-    Add(state.chain, stereo, true, state.gain);
-    Add(state.loop, stereo, true, state.gain);
-    for (auto& voice : state.voices)
-      Add(voice, stereo, false, state.gain);
-    if (auto* rank = state.rank.get()) {
+  void Mix(std::span<std::int16_t> stereo) noexcept {
+    std::fill(stereo.begin(), stereo.end(), 0);
+    Add(chain, stereo, true, gain);
+    Add(loop, stereo, true, gain);
+    for (auto& voice : voices)
+      Add(voice, stereo, false, gain);
+    if (rank) {
       for (auto& voice : rank->fading)
         Add(voice, stereo, true, 1.f);
       Add(rank->counting, stereo, true, 1.f);
@@ -635,7 +628,7 @@ struct HitSound::State {
 HitSound::HitSound(const fs::path& root, int pv, const HitSelection& selection,
                    std::string_view difficulty, bool silent) noexcept {
   try {
-    if (!silent && !(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO))
+    if (!silent && !EnsureAudioOutput())
       return;
     auto sound = std::make_unique<State>();
     sound->rom_root = root;
@@ -647,18 +640,11 @@ HitSound::HitSound(const fs::path& root, int pv, const HitSelection& selection,
     if (std::none_of(sound->sounds.begin(), sound->sounds.end(),
                      [](const Sample& s) { return s.pcm != nullptr; }))
       return;
-    SDL_AudioSpec spec{};
-    spec.freq = kOutputRate;
-    spec.channels = 2;
-    spec.format = AUDIO_S16SYS;
-    spec.samples = 256;
-    spec.callback = State::Mix;
-    spec.userdata = sound.get();
-    sound->device = OpenAudioOutput(spec);
-    if (!sound->device)
+    sound->stream = OpenAudioOutput(kOutputRate, FeedStereo<State, &State::Mix>,
+                                    sound.get());
+    if (!sound->stream || !SDL_ResumeAudioStreamDevice(sound->stream))
       return;
     state_ = std::move(sound);
-    SDL_PauseAudioDevice(state_->device, 0);
   } catch (...) {
     // 打击音可选。输出设备或资源失效时仍允许进入谱面。
   }
@@ -666,8 +652,13 @@ HitSound::HitSound(const fs::path& root, int pv, const HitSelection& selection,
 
 HitSound::~HitSound() = default;
 
+std::uint32_t HitSound::DeviceId() const noexcept {
+  return state_ && state_->stream ? SDL_GetAudioStreamDevice(state_->stream)
+                                  : 0;
+}
+
 bool HitSound::DeviceRemoved(std::uint32_t id) noexcept {
-  if (!id || !state_ || id != state_->device)
+  if (!id || id != DeviceId())
     return false;
   state_.reset();
   return true;
@@ -733,6 +724,8 @@ void HitSound::Stop() noexcept {
   state_->chain = {};
   state_->loop = {};
   state_->next = 0;
+  if (state_->stream)
+    SDL_ClearAudioStream(state_->stream);
   auto retired = std::move(state_->rank);
   state_->Unlock();
 }
@@ -746,11 +739,10 @@ void HitSound::SetVolume(float volume) noexcept {
 }
 
 bool HitSound::MixOffline(std::span<std::int16_t> stereo) noexcept {
-  if (!state_ || state_->device || stereo.empty() || stereo.size() % 2 ||
+  if (!state_ || state_->stream || stereo.empty() || stereo.size() % 2 ||
       stereo.size_bytes() > INT_MAX)
     return false;
-  State::Mix(state_.get(), reinterpret_cast<Uint8*>(stereo.data()),
-             int(stereo.size_bytes()));
+  state_->Mix(stereo);
   return true;
 }
 }  // namespace anydiva

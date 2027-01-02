@@ -4,7 +4,9 @@
 
 ## 桌面启动探针
 
-`ANYDIVA_DESKTOP_PROBE_ONLY=ON` 只构建 SDL2、bgfx 及其依赖和窗口适配代码。运行时需要真实桌面会话，无需 ROM、KKdLib、libvpx、zlib 或 ImGui。
+[SDL3 迁移记录](sdl3.md)列出本轮各平台的实际检查、音频基线以及需要真机复测的项目。
+
+`ANYDIVA_DESKTOP_PROBE_ONLY=ON` 只构建 SDL3、bgfx 及其依赖和窗口适配代码。运行时需要真实桌面会话，无需 ROM、KKdLib、libvpx、zlib 或 ImGui。
 
 ```sh
 cmake -S . -B build-probe -G Ninja -DCMAKE_BUILD_TYPE=Release -DANYDIVA_DESKTOP_PROBE_ONLY=ON
@@ -17,14 +19,15 @@ ctest --test-dir build-probe -L desktop --output-on-failure -V
 在已启用测试的完整桌面构建中，也可以执行 `cmake --build build --target desktop_probe`。以下命令用于在 Linux 桌面分别指定运行时驱动。
 
 ```sh
-SDL_VIDEODRIVER=x11 ./build-probe/desktop_probe --backend opengl
-SDL_VIDEODRIVER=wayland ./build-probe/desktop_probe --backend vulkan
+SDL_VIDEO_DRIVER=x11 ./build-probe/desktop_probe --backend opengl
+SDL_VIDEO_DRIVER=wayland ./build-probe/desktop_probe --backend vulkan
 ```
 
 ### Linux 系统依赖
 
 - 当前 bgfx.cmake 链接 X11 和 OpenGL，Vulkan 后端还包含 XCB 头文件。即使选择 Wayland，也需要这些开发包。
-- `ANYDIVA_NATIVE_BACKENDS=auto|x11|wayland` 控制 SDL2 编译的窗口驱动。X11 需要 Xext。Wayland 需要 pkg-config、wayland-scanner、wayland-client、wayland-egl、wayland-cursor、EGL 和 xkbcommon。
+- `ANYDIVA_NATIVE_BACKENDS=auto|x11|wayland` 控制 SDL3 编译的窗口驱动。X11 需要 Xext。Wayland 需要 pkg-config、wayland-scanner、wayland-client、wayland-egl、wayland-cursor、EGL 和 xkbcommon。
+- Xcursor、XInput、Xfixes、Xrandr、XScreenSaver 和 XTest 等扩展按已安装的开发包启用。建议安装完整的 [SDL3 Linux 构建依赖](https://wiki.libsdl.org/SDL3/README-linux#build-dependencies)，尤其在测试多显示器与手柄时。PipeWire 开发包需要 0.3.44 或更高版本。
 - [NativeBackends.cmake](../cmake/NativeBackends.cmake) 同时探测 ALSA、PipeWire、PulseAudio 和 JACK。`ANYDIVA_REQUIRE_NATIVE_BACKENDS=OFF` 只放宽配置前的检查，链接与运行仍需要对应系统库。
 
 macOS 探针使用 SDL Cocoa 窗口，可用 `./build-probe/desktop_probe --backend metal` 指定 Metal。
@@ -143,7 +146,7 @@ ctest --preset macos-core
 
 ## macOS 桌面与 Metal
 
-按[首页的 macOS 构建步骤](../README.md#macos)安装依赖并运行 `macos-desktop` 预设。SDL2 的 Objective-C 源码和 AppKit 的 Objective-C++ 选择器分开编译。自动查找 libvpx 时，优先选用同目录下的 `libvpx.a`。显式指定的 `ANYDIVA_VPX_LIBRARY` 仍然优先。
+按[首页的 macOS 构建步骤](../README.md#macos)安装依赖并运行 `macos-desktop` 预设。SDL3 的 Objective-C 源码和 AppKit 的 Objective-C++ 选择器分开编译。自动查找 libvpx 时，优先选用同目录下的 `libvpx.a`。显式指定的 `ANYDIVA_VPX_LIBRARY` 仍然优先。
 
 Ninja 构建生成 `build-macos-desktop/bin/AnyDIVA.app`，用本机临时签名覆盖整个应用包。安装后可用以下命令检查签名和动态依赖。本机签名不包含 Developer ID 和公证。
 
@@ -161,9 +164,11 @@ cmake --build build-macos-desktop --target desktop_probe
 ./build-macos-desktop/desktop_probe --backend metal --check-fullscreen
 ```
 
+启用测试的完整 macOS 桌面构建也可直接运行 `ctest --test-dir build-macos-desktop -L retina --output-on-failure`。这两项检查可以在没有游戏资源的图形会话中运行。
+
 普通探针报告当前系统倍率。`--simulate-retina` 在同一逻辑窗口内依次切换 1×、2× 和 1× 的真实 Metal 交换链，逐像素检查裁剪区域。在完整桌面构建中还核验 ImGui 的逻辑鼠标命中与绘制命令。模拟不修改显示器设置，无法覆盖 Cocoa 在物理屏幕间移动窗口时的通知。播放器首次遇到高密度窗口时提高字形栅格化密度，保持逻辑字号不变。
 
-`--check-fullscreen` 在完整桌面构建下切换到桌面全屏再退回窗口。它先给 ImGui 一个偏移的旧位置，然后合成上、中、下三个位置的 SDL 按下与松开事件，核对窗口内位置和菜单设计坐标。游戏、视频、暂停和结算图层使用同一个居中 16∶9 画幅，按键坐标取自点击事件。全屏悬停优先使用 SDL 窗口内的鼠标位置，避免屏幕原点与内容区原点不同导致偏移。
+`--check-fullscreen` 在完整桌面构建下切换到桌面全屏再退回窗口。它先给 ImGui 一个偏移的旧位置，然后合成上、中、下三个位置的 SDL 按下与松开事件，核对窗口内位置和菜单设计坐标。游戏、视频、暂停和结算图层使用同一个居中 16∶9 画幅，按键坐标取自点击事件。SDL3 在 Cocoa 全屏时返回实际窗口原点，ImGui 按该原点计算悬停位置。
 
 ### 使用本机 CPK 回归
 
@@ -190,7 +195,7 @@ ctest --test-dir build-macos-desktop -L '^metal$' --output-on-failure
 
 ```sh
 cmake --build build-macos-desktop --target audio_clock_probe
-SDL_AUDIODRIVER=coreaudio ./build-macos-desktop/audio_clock_probe \
+SDL_AUDIO_DRIVER=coreaudio ./build-macos-desktop/audio_clock_probe \
   /path/to/silence.ogg build-macos-desktop/clock.csv 60 240
 ```
 
@@ -211,7 +216,7 @@ game="/path/to/game"
 cmake --preset macos-desktop -DANYDIVA_METAL_PRESENT=ON
 cmake --build build-macos-desktop --target AnyDIVA --parallel 4
 trace="$(mktemp -d "$PWD/build-macos-desktop/sync.XXXXXXXX")"
-SDL_AUDIODRIVER=coreaudio ./build-macos-desktop/bin/AnyDIVA.app/Contents/MacOS/AnyDIVA \
+SDL_AUDIO_DRIVER=coreaudio ./build-macos-desktop/bin/AnyDIVA.app/Contents/MacOS/AnyDIVA \
   --cpk "$game" --lang cn --dlc --no-mods --pv 600 --backend metal \
   --trace-sync --test-scale 2 --data-dir "$trace/data" --output "$trace" &&
 python3 -B tests/media/playback_sync.py "$trace/playback.csv" --json "$trace/sync.json"
@@ -260,6 +265,8 @@ Android 宿主保存系统授权的目录 URI，向核心提供 CPK 的只读描
 默认启用 `ANYDIVA_DESKTOP`。MinGW UCRT64 x64 使用固定版本的静态 libvpx。其他工具链查找目标系统的开发包。自定义安装可传 `-DANYDIVA_VPX_ROOT=/path/to/prefix`，也可分别指定 `ANYDIVA_VPX_INCLUDE_DIR` 和 `ANYDIVA_VPX_LIBRARY`，后两项优先。切换工具链请使用新的构建目录。
 
 ## 验证进度
+
+SDL3 的构建与实测进度见[迁移记录](sdl3.md)。下表保留迁移前的基线。
 
 | 目标 | 实际验证 | 仍待确认 |
 | --- | --- | --- |

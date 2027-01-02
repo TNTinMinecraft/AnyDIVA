@@ -10,6 +10,10 @@
 #include <span>
 #include <vector>
 
+#include "media/audio_clock.h"
+
+struct SDL_AudioStream;
+
 namespace anydiva {
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -28,7 +32,13 @@ class Audio {
   float vocal_gain_ = 1.f;
   /// 在 SDL 的立体声回调内淡入淡出歌声，不清空队列、不改变伴奏时钟。
   void RenderSong(std::span<int16_t> output) noexcept;
+  SDL_AudioStream* stream_{};
   uint32_t device_{};
+  struct OutputWatch;
+  std::atomic_bool disconnected_{};
+  mutable std::atomic_bool format_changed_{true};
+  mutable AudioOutputTiming output_timing_{};
+  void CloseOutput() noexcept;
   int rate_{};
   double origin_{}, paused_time_{};
   mutable double last_cursor_{};
@@ -39,7 +49,7 @@ class Audio {
   /// 播放时读取设备队列或单调时钟，返回相对曲首的秒数。
   double Cursor() const;
   double DeviceCursor() const;
-  /// 仅在设备已暂停时调用。SDL 复制交错样本，入队失败时抛出设备错误。
+  /// 仅在设备已暂停时调用。SDL 借用音轨或静音块至清队列或销毁流。
   void Queue(std::span<const int16_t> samples) const;
   /// 先冻结设备再读取游标，仅重排当前位置之后的样本。失败时从该游标继续静音计时。
   void RefreshQueue() noexcept;
@@ -67,6 +77,9 @@ class Audio {
   double OutputPosition() const;
   int SampleRate() const { return rate_; }
 
+  /// 当前物理输出的采样率和每块帧数。仅在打开、热插拔或格式变化后查询 SDL。
+  AudioOutputTiming OutputTiming() const noexcept;
+
   /// 暂停状态独立于设备是否存在。
   bool Paused() const { return !playing_; }
 
@@ -76,9 +89,12 @@ class Audio {
   /// SDL 设备实例 ID，静音或已断开时为零。
   uint32_t DeviceId() const noexcept { return device_; }
 
+  /// 检查逻辑流绑定和移除事件，也适用于后台装载结束后才交给主线程的音轨。
+  bool DeviceAvailable() const noexcept;
+
   /// 仅当 id 匹配时释放设备，并从当前时刻转用单调时钟。
   bool DeviceRemoved(uint32_t id) noexcept;
-  /// 将音量限制在 [0,1] 并重建待播队列，失败时从当前进度继续静音计时。
+  /// 将音量限制在 [0,1]，不重排整曲。失败时从当前进度继续静音计时。
   void SetVolume(float volume) noexcept;
 
   /// 后声道静音、非四声道或无法确认分轨时保持完整混音。

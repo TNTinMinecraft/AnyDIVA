@@ -7,10 +7,11 @@
 #include <string>
 #include <string_view>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 #ifdef ANYDIVA_PROBE_IMGUI
 #include <imgui.h>
-#include <imgui_impl_sdl2.h>
+#include <imgui_impl_sdl3.h>
 
 #include "menu/rom_menu_art.h"
 #include "platform/window_input.h"
@@ -31,8 +32,8 @@ struct Session {
 
   void StartUi() {
     ImGui::CreateContext();
-    if (!ImGui_ImplSDL2_InitForOther(window))
-      throw std::runtime_error("ImGui SDL2 init failed");
+    if (!ImGui_ImplSDL3_InitForOther(window))
+      throw std::runtime_error("ImGui SDL3 init failed");
     imgui_ready = true;
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -43,7 +44,7 @@ struct Session {
   ~Session() {
 #ifdef ANYDIVA_PROBE_IMGUI
     if (imgui_ready)
-      ImGui_ImplSDL2_Shutdown();
+      ImGui_ImplSDL3_Shutdown();
     if (ImGui::GetCurrentContext())
       ImGui::DestroyContext();
 #endif
@@ -65,15 +66,18 @@ void CheckClicks(SDL_Window* window, const WindowMetrics& size) {
     SDL_Event event{};
     event.button.windowID = SDL_GetWindowID(window);
     event.button.button = SDL_BUTTON_LEFT;
-    event.button.x = int(std::round((area.x + area.width * u) / size.ScaleX()));
-    event.button.y = int(std::round((area.y + area.height * u) / size.ScaleY()));
+    event.button.clicks = 1;
+    event.button.x = std::round((area.x + area.width * u) / size.ScaleX());
+    event.button.y = std::round((area.y + area.height * u) / size.ScaleY());
     auto& io = ImGui::GetIO();
     io.AddMousePosEvent(event.button.x, event.button.y + 44.f);
     for (bool down : {true, false}) {
-      event.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
-      event.button.state = down ? SDL_PRESSED : SDL_RELEASED;
+      event.button.type =
+          down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+      event.button.timestamp = SDL_GetTicksNS();
+      event.button.down = down;
       ProcessUiEvent(event);
-      PrepareUiFrame(window, size);
+      PrepareUiFrame(size);
       ImGui::NewFrame();
       const anydiva::rom_menu_internal::MenuOverlay ui;
       if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) != down ||
@@ -89,13 +93,16 @@ void CheckClicks(SDL_Window* window, const WindowMetrics& size) {
 
 void CheckFullscreen(Session& session, bgfx::Init init) {
   session.StartUi();
-  SDL_ShowWindow(session.window);
-  for (const auto flags : {Uint32(SDL_WINDOW_FULLSCREEN_DESKTOP), Uint32(0)}) {
-    if (SDL_SetWindowFullscreen(session.window, flags) != 0)
+  if (!SDL_ShowWindow(session.window))
+    throw std::runtime_error(SDL_GetError());
+  for (bool fullscreen : {true, false}) {
+    // SDL3 默认使用桌面全屏。Cocoa、Wayland 需等窗口管理器完成异步过渡。
+    if (!SDL_SetWindowFullscreen(session.window, fullscreen) ||
+        !SDL_SyncWindow(session.window))
       throw std::runtime_error(SDL_GetError());
     SDL_PumpEvents();
-    if ((SDL_GetWindowFlags(session.window) & SDL_WINDOW_FULLSCREEN_DESKTOP) !=
-        flags)
+    if (bool(SDL_GetWindowFlags(session.window) & SDL_WINDOW_FULLSCREEN) !=
+        fullscreen)
       throw std::runtime_error("SDL fullscreen transition failed");
     const auto size = MeasureWindow(session.window);
     if (size.width <= 0 || size.height <= 0 || size.pixel_width <= 0 ||
@@ -116,11 +123,11 @@ void CheckFullscreen(Session& session, bgfx::Init init) {
     if (stats->width != size.pixel_width || stats->height != size.pixel_height)
       throw std::runtime_error("Fullscreen backbuffer size mismatch");
     CheckClicks(session.window, size);
-    std::cout << (flags ? "fullscreen" : "windowed") << " window="
-              << size.width << "x" << size.height << " backbuffer="
-              << size.pixel_width << "x" << size.pixel_height << " content="
-              << area.width << "x" << area.height << "+" << area.x << "+"
-              << area.y << " clicks=ok\n";
+    std::cout << (fullscreen ? "fullscreen" : "windowed")
+              << " window=" << size.width << "x" << size.height
+              << " backbuffer=" << size.pixel_width << "x" << size.pixel_height
+              << " content=" << area.width << "x" << area.height << "+"
+              << area.x << "+" << area.y << " clicks=ok\n";
   }
 }
 #endif
@@ -131,7 +138,7 @@ PixelRect Expected(int scale) {
                     : PixelRect{16, 24, 193, 87};
 }
 
-// 仅模拟模式下在内存中逐像素核对 Metal 回读，不写文件。回调运行在渲染线程。
+// 仅模拟模式下在内存中逐像素核对回读，不写文件。回调运行在渲染线程。
 struct Readback final : bgfx::CallbackI {
   std::atomic<int> verified{};
 
@@ -180,9 +187,8 @@ PixelRect CheckOverlay(const WindowMetrics& size, int scale) {
                              size.pixel_height};
   constexpr float x = 16.75f, y = 24.25f, right = 208.25f, bottom = 110.75f;
 #ifdef ANYDIVA_PROBE_IMGUI
-  ImGui_ImplSDL2_NewFrame();
+  PrepareUiFrame(size);
   auto& io = ImGui::GetIO();
-  io.DisplayFramebufferScale = {transform.x, transform.y};
   io.AddMousePosEvent(175.f, 90.f);
   ImGui::NewFrame();
   if (io.DisplaySize.x != 320 || io.DisplaySize.y != 180 ||
@@ -213,8 +219,7 @@ PixelRect CheckOverlay(const WindowMetrics& size, int scale) {
 
 void SimulateRetina(Session& session, const Readback& capture, bgfx::Init init) {
   const auto actual = bgfx::getRendererType();
-  if (actual != bgfx::RendererType::Metal && actual != bgfx::RendererType::Noop)
-    throw std::runtime_error("Retina simulation requires Metal or Noop");
+  const bool readback = actual != bgfx::RendererType::Noop;
 #ifdef ANYDIVA_PROBE_IMGUI
   session.StartUi();
   if (ContentViewport(2880, 1800) != PixelRect{0, 90, 2880, 1620} ||
@@ -226,8 +231,19 @@ void SimulateRetina(Session& session, const Readback& capture, bgfx::Init init) 
 #endif
   int pass = 0;
   for (int scale : {1, 2, 1}) {
+    // OpenGL 的默认帧缓冲跟随原生窗口，单独重设 bgfx 尺寸不会增加可读像素。
+    // 让原生客户区匹配模拟的物理尺寸，ImGui 仍使用 320×180 的逻辑视口。
+    const bool gl = actual == bgfx::RendererType::OpenGL ||
+                    actual == bgfx::RendererType::OpenGLES;
+    if (gl && (!SDL_SetWindowSize(session.window, 320 * scale, 180 * scale) ||
+               !SDL_SyncWindow(session.window)))
+      throw std::runtime_error(SDL_GetError());
     SDL_PumpEvents();
-    const auto size = MeasureWindow(session.window, scale);
+    auto size = MeasureWindow(session.window, gl ? 0 : scale);
+    if (gl) {
+      size.width = 320;
+      size.height = 180;
+    }
     if (size.width != 320 || size.height != 180 ||
         size.pixel_width != 320 * scale || size.pixel_height != 180 * scale)
       throw std::runtime_error("Unexpected simulated window size");
@@ -241,7 +257,8 @@ void SimulateRetina(Session& session, const Readback& capture, bgfx::Init init) 
     for (int i = 0; i < 3; ++i) {
       bgfx::touch(0);
       bgfx::touch(1);
-      if (i == 0 && actual == bgfx::RendererType::Metal)
+      // D3D12 读上一张交换链图像。先画一张，再请求回读。
+      if (i == (actual == bgfx::RendererType::Direct3D12 ? 1 : 0) && readback)
         bgfx::requestScreenShot(BGFX_INVALID_HANDLE, "retina");
       bgfx::frame();
     }
@@ -249,14 +266,14 @@ void SimulateRetina(Session& session, const Readback& capture, bgfx::Init init) 
     const auto* stats = bgfx::getStats();
     if (stats->width != size.pixel_width || stats->height != size.pixel_height)
       throw std::runtime_error("bgfx backbuffer did not resize");
-    if (actual == bgfx::RendererType::Metal && capture.verified != pass)
-      throw std::runtime_error("Metal readback missing or incorrect");
+    if (readback && capture.verified != pass)
+      throw std::runtime_error("Backbuffer readback missing or incorrect");
     std::cout << "simulated=" << scale << "x backbuffer=" << stats->width
               << "x" << stats->height << " clip=ok";
 #ifdef ANYDIVA_PROBE_IMGUI
     std::cout << " imgui=ok";
 #endif
-    if (actual == bgfx::RendererType::Metal)
+    if (readback)
       std::cout << " readback=ok";
     std::cout << '\n';
   }
@@ -289,26 +306,31 @@ int main(int argc, char** argv) {
     Readback capture;
     Session session;
     SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0)
+    if (!SDL_Init(SDL_INIT_VIDEO))
       throw std::runtime_error(SDL_GetError());
     session.window = anydiva::platform::CreateNativeWindow(
         "AnyDIVA desktop probe", 320, 180,
         SDL_WINDOW_HIDDEN | (fullscreen ? SDL_WINDOW_RESIZABLE : 0));
+    constexpr auto graphics =
+        SDL_WINDOW_OPENGL | SDL_WINDOW_METAL | SDL_WINDOW_VULKAN;
+    if (SDL_GetWindowFlags(session.window) & graphics)
+      throw std::runtime_error("SDL selected a graphics backend before bgfx");
 
     // Wayland 在显示时才配置顶层窗口，图形后端需要它接收帧回调。
-    if (backend != "noop" &&
-        std::string_view(SDL_GetCurrentVideoDriver()) == "wayland")
-      SDL_ShowWindow(session.window);
+    const char* driver = SDL_GetCurrentVideoDriver();
+    if (!driver)
+      throw std::runtime_error(SDL_GetError());
+    if (backend != "noop" && std::string_view(driver) == "wayland" &&
+        !SDL_ShowWindow(session.window))
+      throw std::runtime_error(SDL_GetError());
     bgfx::Init init;
     anydiva::platform::ConfigureNativeWindow(session.window, backend, init,
                                            simulate ? 1 : 0);
     if (simulate)
       init.callback = &capture;
-    int width, height, pixels_w, pixels_h;
-    SDL_GetWindowSize(session.window, &width, &height);
-    SDL_GetWindowSizeInPixels(session.window, &pixels_w, &pixels_h);
-    std::cout << "SDL driver=" << SDL_GetCurrentVideoDriver()
-              << " window=" << width << "x" << height
+    const auto [width, height, pixels_w, pixels_h] =
+        MeasureWindow(session.window);
+    std::cout << "SDL driver=" << driver << " window=" << width << "x" << height
               << " drawable=" << pixels_w << "x" << pixels_h
               << " requested=" << backend << std::endl;
     session.ready = bgfx::init(init);

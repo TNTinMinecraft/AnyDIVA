@@ -4,7 +4,7 @@
 #include <memory>
 #include <string>
 
-#include <SDL_events.h>
+#include <SDL3/SDL_events.h>
 
 namespace anydiva {
 class Library;

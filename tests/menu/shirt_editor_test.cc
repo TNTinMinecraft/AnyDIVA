@@ -81,21 +81,21 @@ void CheckPainting(const Rom& rom, const Session& session) {
   draw();
   key(SDLK_TAB);
   frame();
-  key(SDLK_c);
+  key(SDLK_C);
   key(SDLK_RIGHT);
   key(SDLK_RETURN);
   draw();
-  key(SDLK_z);
+  key(SDLK_Z);
   frame();
-  key(SDLK_y);
+  key(SDLK_Y);
   frame();
-  key(SDLK_p);
+  key(SDLK_P);
   frame();
   key(SDLK_ESCAPE);
   frame();
 
   // 保存和退出对话框都以取消为默认项。Esc 与回车不得越过确认直接落盘。
-  key(SDLK_s);
+  key(SDLK_S);
   frame();
   key(SDLK_RETURN);
   key(SDLK_ESCAPE);
@@ -142,7 +142,7 @@ void CheckPainting(const Rom& rom, const Session& session) {
   SetShirtDirectory(session.home);
   Require(LoadShirt(0).sides == saved.sides, "Failed save overwrote drawing");
   frame();
-  key(SDLK_s);
+  key(SDLK_S);
   key(SDLK_UP);
   key(SDLK_RETURN);
   const auto updated = LoadShirt(0);
@@ -168,27 +168,27 @@ void CheckCloseAndUndo(const Rom& rom) {
   frame();
   io.AddMousePosEvent(640, 334);
   frame();
-  editor.Key(SDLK_z);
+  editor.Key(SDLK_Z);
   io.AddMousePosEvent(665, 334);
   frame();
   io.AddMouseButtonEvent(0, false);
   frame();
   Require(!editor.RequestExit(), "Undo did not reach the original state");
-  editor.Key(SDLK_s);
+  editor.Key(SDLK_S);
   editor.Key(SDLK_UP);
   editor.Key(SDLK_RETURN);
   Require(LoadShirt(1).sides == ShirtDesign{}.sides,
           "Ongoing drag repainted the undone stroke");
 
   // 试穿中系统关闭，默认取消后可继续编辑。确认放弃时须继续系统退出。
-  editor.Key(SDLK_y);
-  editor.Key(SDLK_p);
+  editor.Key(SDLK_Y);
+  editor.Key(SDLK_P);
   Require(editor.RequestExit(), "Close ignored the redo draft");
   Require(!editor.Key(SDLK_RETURN) && !editor.ExitingApplication(),
           "Default confirmation discarded the draft");
-  editor.Key(SDLK_z);
+  editor.Key(SDLK_Z);
   Require(!editor.RequestExit(), "Undo lost the saved revision");
-  editor.Key(SDLK_y);
+  editor.Key(SDLK_Y);
   Require(editor.RequestExit(), "Close ignored the unsaved design");
   editor.Key(SDLK_UP);
   Require(editor.Key(SDLK_RETURN) && editor.ExitingApplication(),
@@ -224,7 +224,7 @@ void CheckNavigation(const Rom& rom) {
     button(ImGuiMouseButton_Left, false);
   };
   auto save = [&] {
-    editor.Key(SDLK_s);
+    editor.Key(SDLK_S);
     editor.Key(SDLK_UP);
     Require(!editor.Key(SDLK_RETURN), "Saving closed the editor");
     return LoadShirt(2);
@@ -281,7 +281,7 @@ void CheckPreviewModels(const Rom& rom) {
   ShirtEditor editor;
   editor.Open(rom, kOutfit, true);
   const auto saved = ShirtRevision(3);
-  editor.Key(SDLK_p);
+  editor.Key(SDLK_P);
   Require(editor.PreviewOutfit() == kOutfit,
           "Fitting did not start with the supplied look");
   std::set<std::string> actors;
@@ -292,18 +292,18 @@ void CheckPreviewModels(const Rom& rom) {
             (i == 0 || key.find('+') == key.npos),
         "Fitting changed the design or inherited another actor's equipment");
     actors.emplace(key.substr(0, 3));
-    editor.Key(SDLK_e);
+    editor.Key(SDLK_E);
     Require(!editor.PreviewReady(),
             "Model switch reused a stale rendered frame");
   }
   Require(actors.size() == 6 && editor.PreviewOutfit() == kOutfit,
           "Fitting did not cycle through six distinct shirt actors");
-  editor.Key(SDLK_q);
+  editor.Key(SDLK_Q);
   Require(editor.PreviewOutfit() != kOutfit, "Reverse fitting cycle failed");
   editor.Key(SDLK_ESCAPE);
   Require(editor.PreviewOutfit().empty() && editor.PreviewReady(),
           "Closing preview kept an actor active");
-  editor.Key(SDLK_p);
+  editor.Key(SDLK_P);
   Require(editor.PreviewOutfit() == kOutfit && ShirtRevision(3) == saved,
           "Temporary actor or artwork persisted after leaving preview");
 }
@@ -327,13 +327,13 @@ void CheckLive(const Rom& rom) {
   };
   editor.Open(*song, "MIK:001+F0", true);
   frame(false);
-  editor.Key(SDLK_h, false);
+  editor.Key(SDLK_H, false);
   frame(false);
-  editor.Key(SDLK_t, false);
+  editor.Key(SDLK_T, false);
   auto result = frame(true);
   Require(result && result->selection == "MIK:180:33+F0",
           "Live A preview failed");
-  editor.Key(SDLK_t, false);
+  editor.Key(SDLK_T, false);
   editor.Key(SDLK_F3, false);
   result = frame(false);
   Require(result && result->selection == "MIK:180:34+F0",

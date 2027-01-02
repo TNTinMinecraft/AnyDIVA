@@ -100,7 +100,7 @@ void RomMenu::State::AdjustTimingKey(SDL_Keycode key) {
       StopHitPreview();
       c.measuring = false;
       c.timing = {};
-    } else if (accept || key == SDLK_SPACE || key == SDLK_d) {
+    } else if (accept || key == SDLK_SPACE || key == SDLK_D) {
       AdvanceTiming(Now(), true);
     }
     return;

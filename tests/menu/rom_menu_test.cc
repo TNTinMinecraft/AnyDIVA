@@ -142,7 +142,7 @@ void NewChartHistory(const Rom& rom, Scores& scores,
                      const fs::path& temporary) {
   auto o = MakeOptions(temporary, 272);
   o.prefs->level = 2;
-  for (auto mode : {SDLK_v, SDLK_t, SDLK_g}) {
+  for (auto mode : {SDLK_V, SDLK_T, SDLK_G}) {
     Library library(rom, o, scores);
     library.Key(SDLK_RETURN, false);
     library.Key(SDLK_ESCAPE, false);
@@ -155,7 +155,7 @@ void NewChartHistory(const Rom& rom, Scores& scores,
     Check(request && request->song.id == 272,
           "Expected confirmed chart request");
     library.StorePreferences();
-    if (mode == SDLK_g)
+    if (mode == SDLK_G)
       Check(o.prefs->started_charts.at(272) == (1 << 2),
             "NEW changed the wrong difficulty");
     else
@@ -221,7 +221,7 @@ void ChangeVideo(const Rom& rom, Scores& scores, const fs::path& temporary) {
     const auto stages = original->fields;
     Library library(rom, options, scores);
     const auto key = [&](SDL_Keycode k) { library.Key(k, false); };
-    key(SDLK_v);
+    key(SDLK_V);
     key(SDLK_UP);
     key(SDLK_RIGHT);
     key(SDLK_DOWN);
@@ -240,14 +240,14 @@ void ChangeVideo(const Rom& rom, Scores& scores, const fs::path& temporary) {
                 alternate->song.field_auth.at(2).at(0) == "STGPV067S01_EFF_001",
             "Alternative effect lost its original stage");
     library.ResumeMenu();
-    key(SDLK_v);
-    key(SDLK_g);
+    key(SDLK_V);
+    key(SDLK_G);
     key(SDLK_RETURN);
     auto play = library.Take();
     Check(play && play->mode == Mode::kRhythm && play->song.fields == stages,
           "Movie-only selection leaked into rhythm play");
     library.ResumeMenu();
-    key(SDLK_v);
+    key(SDLK_V);
     key(SDLK_UP);
     key(SDLK_LEFT);
     key(SDLK_DOWN);
@@ -260,7 +260,7 @@ void ChangeVideo(const Rom& rom, Scores& scores, const fs::path& temporary) {
           "Alternative request or ROM catalog was mutated while restoring");
     // 6F80A9 在普通演奏第三行优先显示更换 PV。练习第三行仍是歌者。
     library.ResumeMenu();
-    key(SDLK_g);
+    key(SDLK_G);
     key(SDLK_UP);
     key(SDLK_RIGHT);
     key(SDLK_DOWN);
@@ -271,7 +271,7 @@ void ChangeVideo(const Rom& rom, Scores& scores, const fs::path& temporary) {
           "Rhythm third row did not select the alternate scene");
     library.ResumeMenu();
     key(SDLK_RETURN);
-    key(SDLK_t);
+    key(SDLK_T);
     key(SDLK_RETURN);
     auto practice = library.Take();
     Check(practice && practice->mode == Mode::kPractice &&
@@ -330,7 +330,7 @@ void PracticeStart(const Rom& rom, Scores& scores, const fs::path& temporary) {
   key(SDLK_ESCAPE);
   key(SDLK_RETURN);
   launch(11);
-  key(SDLK_v);
+  key(SDLK_V);
   key(SDLK_RETURN);
   auto movie = library.Take();
   Check(movie && movie->mode == Mode::kMovie && movie->start == 0,
@@ -339,7 +339,7 @@ void PracticeStart(const Rom& rom, Scores& scores, const fs::path& temporary) {
   key(SDLK_DOWN);
   key(SDLK_UP);
   key(SDLK_RETURN);
-  key(SDLK_t);
+  key(SDLK_T);
   launch(0);
 }
 
@@ -361,7 +361,7 @@ void RegisterVersion(const Rom& rom, Scores& scores, const fs::path& temporary) 
     key(SDLK_RIGHT);
     key(SDLK_DOWN);
     // PV401 在设置页往返保留 HARD，PV029 在选人页往返保留替代场景。
-    key(id == 401 ? SDLK_o : SDLK_r);
+    key(id == 401 ? SDLK_O : SDLK_R);
     Check(library.MenuPage() == (id == 401 ? "options" : "custom"),
           "Registration did not open the requested subpage");
     key(SDLK_ESCAPE);
@@ -519,7 +519,7 @@ void KanaSelector(const Rom& rom, Scores& scores, const fs::path& temporary) {
     library.StorePreferences();
     return o.prefs->pv;
   };
-  menu.Key(SDLK_f);
+  menu.Key(SDLK_F);
   Check(current() == 219, "Changing the sort order moved the selection");
   for (int n = 0; n < 3; ++n)
     menu.Key(SDLK_UP);
@@ -532,13 +532,13 @@ void KanaSelector(const Rom& rom, Scores& scores, const fs::path& temporary) {
   menu.Key(SDLK_HOME);
   Check(kana::Group(rom.Find(current())->reading) == 3,
         "Kana tab did not filter by reading");
-  menu.Key(SDLK_e);
+  menu.Key(SDLK_E);
   Check(kana::Group(rom.Find(current())->reading) == 4,
         "Kana keyboard tab order");
   for (int n = 0; n < 8; ++n)
-    menu.Key(SDLK_e);
+    menu.Key(SDLK_E);
   Check(current() == 219, "Favorite tab after the tenth kana group");
-  menu.Key(SDLK_e);
+  menu.Key(SDLK_E);
   Check(kana::Group(rom.Find(current())->reading) == 1,
         "Kana tab did not wrap");
 }
@@ -561,7 +561,7 @@ void ChartSelector(const Rom& rom, Scores& scores, const fs::path& temporary) {
     return rom.Find(o.prefs->pv);
   };
   for (int i = 0; i < 4; ++i)
-    menu.Key(SDLK_f);
+    menu.Key(SDLK_F);
   Check(selected()->id == 832 && o.prefs->level == 3,
         "Switching to stars moved the selection");
   int first = 21;
@@ -572,7 +572,7 @@ void ChartSelector(const Rom& rom, Scores& scores, const fs::path& temporary) {
     if (value)
       first = std::min(first, value);
   }
-  menu.Key(SDLK_e);
+  menu.Key(SDLK_E);
   screen.Frame(menu, screen.Project(960, 540));
   menu.Key(SDLK_END);
   Check(first <= 20 &&
@@ -582,16 +582,16 @@ void ChartSelector(const Rom& rom, Scores& scores, const fs::path& temporary) {
   auto changed = selected();
   Check(o.prefs->level != 3 && catalog::FindChart(changed, o.prefs->level),
         "Difficulty change in star view");
-  menu.Key(SDLK_f);
-  menu.Key(SDLK_e);
+  menu.Key(SDLK_F);
+  menu.Key(SDLK_E);
   screen.Frame(menu, screen.Project(960, 540));
   menu.Key(SDLK_END);
   auto unplayed = selected();
   Check(!unplayed->tutorial &&
             catalog::FindChart(unplayed, o.prefs->level) != nullptr,
         "No-chart entry in result group");
-  menu.Key(SDLK_e);
-  menu.Key(SDLK_f);
+  menu.Key(SDLK_E);
+  menu.Key(SDLK_F);
   menu.Key(SDLK_HOME);
   // 离开成绩页回到角色排序，不能再假设编号最小的曲目排在首位。
   std::set<int> available;
@@ -619,10 +619,10 @@ void GradeAfterPlay(const Rom& rom, const fs::path& temporary) {
     return o.prefs->pv;
   };
   for (int i = 0; i < selector::kByGrade; ++i)
-    key(SDLK_t);
-  key(SDLK_e);  // 无通关记录
+    key(SDLK_T);
+  key(SDLK_E);  // 无通关记录
   Check(current() == 272, "Initial grade group changed the selected PV");
-  key(SDLK_g);
+  key(SDLK_G);
   key(SDLK_RETURN);
   auto request = library.Take();
   Check(request && request->mode == Mode::kRhythm && request->level == 2,
@@ -635,7 +635,7 @@ void GradeAfterPlay(const Rom& rom, const fs::path& temporary) {
   Check(current() != 272, "Old grade filter was not released");
   key(SDLK_END);
   Check(current() == 272, "Updated grade did not reorder the list");
-  key(SDLK_q);  // 从全部切到唯一一条 PERFECT。
+  key(SDLK_Q);  // 从全部切到唯一一条 PERFECT。
   key(SDLK_RETURN);
   key(SDLK_RETURN);
   key(SDLK_ESCAPE);  // 取消刚提交的请求，最高分保持不变。
@@ -831,7 +831,7 @@ void CustomRoles(const Rom& rom, Scores& scores, const fs::path& temporary) {
     auto count = [&](Tile tile) {
       return std::count(sample.order.begin(), sample.order.end(), tile);
     };
-    menu.Key(SDLK_r);
+    menu.Key(SDLK_R);
     draw();
     if (pv == 51) {
       Check(sample.order ==
@@ -897,9 +897,9 @@ void Customize(const Rom& rom, Scores& scores, const fs::path& temporary) {
     menu.Key(k);
     draw();
   };
-  key(SDLK_r);
+  key(SDLK_R);
   Check(menu.Page() == "custom" && !library.Casting(), "Missing custom home");
-  key(SDLK_e);  // 保留第一位，编辑第二位。
+  key(SDLK_E);  // 保留第一位，编辑第二位。
   key(SDLK_RETURN);
   key(SDLK_DOWN);  // 镜音铃
   key(SDLK_RETURN);
@@ -983,7 +983,7 @@ void Customize(const Rom& rom, Scores& scores, const fs::path& temporary) {
     }
     key(SDLK_RETURN);
     key(SDLK_DOWN);
-    key(SDLK_t);
+    key(SDLK_T);
     key(SDLK_ESCAPE);
     Check(hits() == choices, "Cancelled hit preview changed the stored sound");
     key(SDLK_RETURN);
@@ -1054,7 +1054,7 @@ void Customize(const Rom& rom, Scores& scores, const fs::path& temporary) {
             prefs.rhythm_display.hit_selection == HitSelection{},
         "Operation settings or sound changed");
   key(SDLK_ESCAPE);
-  key(SDLK_r);
+  key(SDLK_R);
   Check(menu.Page() == "songs", "Custom shortcut did not return to songs");
 }
 
@@ -1072,7 +1072,7 @@ void TimingControls(const Rom& rom, Scores& scores, const fs::path& temporary) {
     library.SetMenuFrame(frame);
     screen.Frame(menu, screen.Project(960, 540));
   };
-  menu.Key(SDLK_r);
+  menu.Key(SDLK_R);
   menu.Key(SDLK_UP);
   menu.Key(SDLK_RETURN);
   menu.Key(SDLK_DOWN);
@@ -1126,7 +1126,7 @@ void CustomPrints(const Rom& rom, Scores& scores, const fs::path& temporary) {
     screen.Frame(menu, screen.Project(960, 540));
     Check(library.error.empty(), "ROM T-shirt menu error");
   };
-  key(SDLK_r);
+  key(SDLK_R);
   // 原版模型菜单的第 9787 帧显示 A–E 排在首件模型之前。
   key(SDLK_RETURN);
   key(SDLK_LEFT);
@@ -1150,7 +1150,7 @@ void CustomPrints(const Rom& rom, Scores& scores, const fs::path& temporary) {
   const auto print = selected.substr(0, selected.find(','));
   Check(selected.ends_with("," + guest->first) && ShirtSlot(print) == 1,
         "ROM T-shirt selection did not resolve design B");
-  key(SDLK_e);
+  key(SDLK_E);
   key(SDLK_RETURN);
   key(SDLK_ESCAPE);
   library.StorePreferences();
@@ -1172,39 +1172,39 @@ void CustomPurchases(const Rom& rom, Scores& scores,
     screen.Frame(menu, screen.Project(960, 540));
     Check(library.error.empty(), "ROM purchase menu error");
   };
-  key(SDLK_r);
+  key(SDLK_R);
   key(SDLK_RETURN);
-  key(SDLK_t);
-  key(SDLK_t);
-  key(SDLK_b);
+  key(SDLK_T);
+  key(SDLK_T);
+  key(SDLK_B);
   key(SDLK_RETURN);
   library.StorePreferences();
   Check(library.CustomVp() == 0 && o.prefs->owned_modules.empty(),
         "Insufficient balance created a local purchase");
   key(SDLK_ESCAPE);
   library.AddCustomVp(400);
-  key(SDLK_b);
+  key(SDLK_B);
   key(SDLK_ESCAPE);
   Check(library.CustomVp() == 400, "Cancelling a quote spent VP");
-  key(SDLK_b);
+  key(SDLK_B);
   key(SDLK_RETURN);
   library.StorePreferences();
   Check(library.CustomVp() == 100 && o.prefs->owned_modules.contains(3) &&
             o.prefs->cast_by_pv.at(832) == "MIK:001",
         "Purchase used a table index or changed the equipped module");
-  key(SDLK_t);
-  key(SDLK_t);
+  key(SDLK_T);
+  key(SDLK_T);
   key(SDLK_RIGHT);
-  key(SDLK_b);
+  key(SDLK_B);
   Check(library.CustomVp() == 100, "Repeated purchase spent VP");
   key(SDLK_ESCAPE);
   key(SDLK_DOWN);
   key(SDLK_DOWN);
   key(SDLK_RETURN);
   key(SDLK_DOWN);
-  key(SDLK_t);
-  key(SDLK_t);
-  key(SDLK_b);
+  key(SDLK_T);
+  key(SDLK_T);
+  key(SDLK_B);
   key(SDLK_RETURN);
   library.StorePreferences();
   Check(library.CustomVp() == 0 && o.prefs->owned_items.contains(0),
@@ -1229,7 +1229,7 @@ void CustomScopes(const Rom& rom, Scores& scores, const fs::path& temporary) {
     screen.Frame(menu, screen.Project(960, 540));
     Check(library.error.empty(), "ROM customization scope error");
   };
-  key(SDLK_r);
+  key(SDLK_R);
   key(SDLK_F4);
   library.CommitLiveCast(832, "MIK:003");
   for (int i = 0; i < 4; ++i)
@@ -1414,7 +1414,7 @@ void SwitchLanguages(const Rom& rom, Scores& scores, const fs::path& temporary,
   Library library(rom, o, scores);
   RomMenu menu(library, true, "ja");
   menu.Key(SDLK_RETURN);
-  menu.Key(SDLK_t);
+  menu.Key(SDLK_T);
   std::uint64_t previous{};
   int loaded{};
   auto verify = [&](std::string_view code) {
@@ -1608,7 +1608,7 @@ void ExtendedResourceOptions(Rom& rom, Scores& scores,
   cancelled.SetMenuFrame(0);
   RomMenu cancel_menu(cancelled, true);
   screen.Frame(cancel_menu, {0, 0});
-  cancel_menu.Key(SDLK_o);
+  cancel_menu.Key(SDLK_O);
   Check(cancel_menu.Page() == "options", "O did not open native options");
   cancel_menu.Key(SDLK_RIGHT);
   for (int i = 0; i < menu_settings::kRenderPercent; ++i)
@@ -1625,7 +1625,7 @@ void ExtendedResourceOptions(Rom& rom, Scores& scores,
   Library committed(rom, keyboard, scores);
   committed.SetMenuFrame(0);
   RomMenu keyboard_menu(committed, true);
-  keyboard_menu.Key(SDLK_o);
+  keyboard_menu.Key(SDLK_O);
   keyboard_menu.Key(SDLK_RIGHT);
   for (int i = 0; i < menu_settings::kRenderPercent; ++i)
     keyboard_menu.Key(SDLK_DOWN);
@@ -1644,7 +1644,7 @@ void ExtendedResourceOptions(Rom& rom, Scores& scores,
   pointed.SetMenuFrame(0);
   RomMenu mouse_menu(pointed, true);
   screen.Frame(mouse_menu, {0, 0});
-  mouse_menu.Key(SDLK_o);
+  mouse_menu.Key(SDLK_O);
   screen.Frame(mouse_menu, {0, 0});
   screen.Click(mouse_menu, 1200, 176);   // row 0, right half -> Future Tone
   screen.Click(mouse_menu, 1330, 302);   // 99% -> 100%
@@ -1658,7 +1658,7 @@ void ExtendedResourceOptions(Rom& rom, Scores& scores,
   Library right_click(rom, right, scores);
   right_click.SetMenuFrame(0);
   RomMenu right_menu(right_click, true);
-  right_menu.Key(SDLK_o);
+  right_menu.Key(SDLK_O);
   screen.Frame(right_menu, {0, 0});
   screen.Click(right_menu, 1200, 500, 1);
   Check(right_menu.Page() == "songs", "Right click did not return from options");

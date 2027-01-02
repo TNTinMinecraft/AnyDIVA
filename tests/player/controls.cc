@@ -4,13 +4,13 @@
 #include <memory>
 #include <utility>
 
-#include <imgui_impl_sdl2.h>
 #include <imgui_internal.h>
 
 #include "app/input.h"
 #include "app/preferences.h"
 #include "gameplay/hud.h"
 #include "gameplay/rhythm.h"
+#include "input_events.h"
 #include "menu/library.h"
 #include "menu/settings_layout.h"
 #include "pipeline/pipeline.h"
@@ -62,7 +62,7 @@ void CheckResourceKeys(const Rom& rom, const Options& source,
     panel.Key(step, false);
     panel.Key(SDLK_DOWN, false);
     panel.Key(step, false);
-    if (open == SDLK_o) {
+    if (open == SDLK_O) {
       // 首轮记录实际的待提交设置。第二轮仍在切换当帧确认，覆盖连按路径。
       draw();
       draw(ShowLoad::PathText(source.output / "archive-settings"));
@@ -70,7 +70,7 @@ void CheckResourceKeys(const Rom& rom, const Options& source,
     panel.Key(SDLK_RETURN, false);
     draw();
   };
-  for (auto open : {SDLK_o, SDLK_SPACE}) {
+  for (auto open : {SDLK_O, SDLK_SPACE}) {
     change(open, SDLK_RIGHT);
     auto request = panel.TakeAssetReload();
     if (!request || request->menu_language != "cn" || request->dlc ||
@@ -130,7 +130,7 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
   library.Key(SDLK_ESCAPE, false);
   menu();
   require(!library.GalleryOpen(), "Close gallery");
-  library.Key(SDLK_o, false);
+  library.Key(SDLK_O, false);
   menu();
   const auto old_quality = renderer.Graphics().Settings();
   for (int i = 1; i <= 3; ++i) {
@@ -158,7 +158,7 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
   // 新配置保持原画面亮度。右键只增加 5 个百分点，左键应恢复原值。
   constexpr float kOriginalDim = RhythmDisplay{}.dim;
   change_display(SDLK_RIGHT);
-  library.Key(SDLK_v, false);
+  library.Key(SDLK_V, false);
   auto changed_display = library.Take();
   require(changed_display && !changed_display->rhythm_display.lyrics &&
               !changed_display->rhythm_display.hit_sounds &&
@@ -167,13 +167,13 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
           "Rhythm settings were lost on close");
   library.ResumeMenu();
   menu();
-  library.Key(SDLK_o, false);
+  library.Key(SDLK_O, false);
   menu();
   change_display(SDLK_LEFT);
-  library.Key(SDLK_p, false);
+  library.Key(SDLK_P, false);
   menu();
-  library.Key(SDLK_p, false);
-  library.Key(SDLK_a, false);
+  library.Key(SDLK_P, false);
+  library.Key(SDLK_A, false);
   library.Next();
   auto request = library.Take();
   require(request && request->playlist && request->song.id == id,
@@ -186,11 +186,7 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
               !changed_display->rhythm_display.lyrics,
           "Rhythm settings did not restore independently of prior request");
   auto key = [&](Show& show, SDL_Keycode code, bool release = false) {
-    SDL_KeyboardEvent e{};
-    e.type = release ? SDL_KEYUP : SDL_KEYDOWN;
-    e.keysym.sym = code;
-    e.timestamp = SDL_GetTicks();
-    show.LiveEvent(e, renderer, library);
+    show.LiveEvent(test_input::Key(code, !release), renderer, library);
   };
   {
     Options movie = opts;
@@ -201,9 +197,9 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
     require(show.audio->Paused(), "MV pause");
     key(show, SDLK_RIGHT);
     require(show.audio->Time() >= 5, "MV seek");
-    key(show, SDLK_c);
-    key(show, SDLK_l);
-    key(show, SDLK_h);
+    key(show, SDLK_C);
+    key(show, SDLK_L);
+    key(show, SDLK_H);
     require(show.fixed && !show.lyrics && show.controls == opts.clean,
             "MV toggles");
     key(show, SDLK_F1);
@@ -230,11 +226,8 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
               "Debug next cue");
     }
     show.Seek(previous);
-    SDL_KeyboardEvent pipeline_key{};
-    pipeline_key.type = SDL_KEYDOWN;
-    pipeline_key.keysym.sym = SDLK_F4;
-    pipeline_key.keysym.mod = KMOD_CTRL;
-    show.LiveEvent(pipeline_key, renderer, library);
+    show.LiveEvent(test_input::Key(SDLK_F4, true, SDL_KMOD_CTRL), renderer,
+                   library);
     require(show.pipeline != opts.pipeline, "Pipeline window toggle");
     require(renderer.begin(), "No movie frame");
     show.Draw(renderer, scores, show.audio->Time());
@@ -314,7 +307,7 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
     require(show.leave, "Exit MV");
   }
   menu();
-  library.Key(SDLK_t, false);
+  library.Key(SDLK_T, false);
   request = library.Take();
   require(request && request->mode == Mode::kPractice && request->song.id == id,
           "Practice launch");
@@ -326,9 +319,7 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
   Input controls;
   auto sample = [&](SDL_Keycode code, bool pressed) {
     SDL_Event event{};
-    event.type = pressed ? SDL_KEYDOWN : SDL_KEYUP;
-    event.key.keysym.sym = code;
-    event.key.state = pressed ? SDL_PRESSED : SDL_RELEASED;
+    event.key = test_input::Key(code, pressed);
     for (const auto& e : controls.Process(event, InputContext::kPlaying))
       play.LiveEvent(e, renderer, library);
     play.QueueRhythm(controls.TakeRhythmInput());
@@ -347,9 +338,7 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
     if (!(first.Mask() & (1 << i)))
       continue;
     SDL_Event e{};
-    e.type = SDL_KEYDOWN;
-    e.key.keysym.sym = kLaneKeys[i];
-    e.key.state = SDL_PRESSED;
+    e.key = test_input::Key(kLaneKeys[i]);
     controls.Process(e, InputContext::kPlaying);
   }
   play.QueueRhythm(controls.TakeRhythmInput());
@@ -362,7 +351,7 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
   require(renderer.begin(), "No pause frame");
   play.Draw(renderer, scores, 0);
   renderer.end();
-  key(play, SDLK_r);
+  key(play, SDLK_R);
   key(play, SDLK_SPACE);
   TestRestart(playback, renderer, &library);
   require(!play.audio->Paused() &&
@@ -371,23 +360,22 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
   // 重试后改用 SDL 手柄。按整个判定组采样，确认虚拟键能进入真实谱面和暂停菜单。
   std::vector<SDL_KeyboardEvent> ignored;
   controls.ReleaseAll(ignored);
-  auto pad = [&](SDL_GameControllerButton button, bool pressed) {
+  auto pad = [&](SDL_GamepadButton button, bool pressed) {
     SDL_Event event{};
-    event.type = pressed ? SDL_CONTROLLERBUTTONDOWN : SDL_CONTROLLERBUTTONUP;
-    event.cbutton.which = 42;
-    event.cbutton.timestamp = SDL_GetTicks();
-    event.cbutton.button = button;
-    event.cbutton.state = pressed ? SDL_PRESSED : SDL_RELEASED;
+    auto& b = event.gbutton;
+    b.type =
+        pressed ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+    b.which = 42;
+    b.timestamp = SDL_GetTicksNS();
+    b.button = static_cast<Uint8>(button);
+    b.down = pressed;
     for (auto& e : controls.Process(event, LiveContext(&play, library)))
       play.LiveEvent(e, renderer, library);
   };
-  constexpr SDL_GameControllerButton buttons[]{
-      SDL_CONTROLLER_BUTTON_Y,
-      SDL_CONTROLLER_BUTTON_B,
-      SDL_CONTROLLER_BUTTON_A,
-      SDL_CONTROLLER_BUTTON_X,
-      SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
-      SDL_CONTROLLER_BUTTON_RIGHTSHOULDER};
+  constexpr SDL_GamepadButton buttons[]{
+      SDL_GAMEPAD_BUTTON_NORTH,         SDL_GAMEPAD_BUTTON_EAST,
+      SDL_GAMEPAD_BUTTON_SOUTH,         SDL_GAMEPAD_BUTTON_WEST,
+      SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER};
   const auto& group = play.game->chart.groups.front();
   play.audio->Seek(group.hit + .02);
   for (int i = 0; i < 6; ++i)
@@ -397,14 +385,14 @@ void TestControls(const Rom& rom, const Options& opts, Renderer& renderer,
   play.Tick(scores);
   require(play.game->next == 1 && play.game->counts[0] == 1,
           "Controller did not hit the first practice chord");
-  pad(SDL_CONTROLLER_BUTTON_START, true);
-  pad(SDL_CONTROLLER_BUTTON_START, false);
+  pad(SDL_GAMEPAD_BUTTON_START, true);
+  pad(SDL_GAMEPAD_BUTTON_START, false);
   require(play.audio->Paused(), "Controller pause");
   for (auto button : buttons)
     pad(button, false);
   require(!controls.TakeRhythmInput().down, "Stuck controller after pause");
-  pad(SDL_CONTROLLER_BUTTON_START, true);
-  pad(SDL_CONTROLLER_BUTTON_START, false);
+  pad(SDL_GAMEPAD_BUTTON_START, true);
+  pad(SDL_GAMEPAD_BUTTON_START, false);
   require(!play.audio->Paused(), "Controller resume");
   std::cout << "SDL controller practice chord, pause and resume passed\n";
   play.audio->Seek(play.audio->Duration());

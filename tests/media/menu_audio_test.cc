@@ -9,8 +9,8 @@
 #include <thread>
 #include <vector>
 
-#include <SDL.h>
-
+#include "dummy_audio.h"
+#include "media/audio_output.h"
 #include "media/hitsound.h"
 #include "resources/rom.h"
 
@@ -484,29 +484,36 @@ int main(int argc, char** argv) try {
   if (argc > 2 && std::string_view(argv[2]) == "--offline")
     return 0;
   audio.Stop();
-  SDL_SetMainReady();
-  check(!SDL_setenv("SDL_AUDIODRIVER", "dummy", 1) &&
-            !SDL_Init(SDL_INIT_AUDIO | SDL_INIT_TIMER),
-        "SDL dummy audio unavailable");
-  auto driver = SDL_GetCurrentAudioDriver();
-  check(driver && std::string_view(driver) == "dummy",
-        "Refusing physical device in menu tests");
   {
+    test::DummyAudio dummy;
+    const auto outputs = AudioOutputNames();
+    check(!outputs.empty() && !outputs.front().empty(),
+          "missing named dummy playback device");
     MenuAudio live(root, false);
     check(!live.DeviceAdded(), "new output stole device from inactive menu");
     check(live.MenuBgm(0, false) && live.DeviceId(), "default menu output");
-    const auto id = live.DeviceId();
-    check(!live.DeviceRemoved(id + 1) && live.DeviceId() == id,
+    const auto original = live.DeviceId();
+    check(!live.DeviceRemoved(original + 1) && live.DeviceId() == original,
           "unrelated disconnect changed menu");
     check(live.Preview(song->audio_path, 13.5, 31.8),
           "preview before disconnect");
     const auto wait_for_audio = [&](std::size_t frame) {
-      auto start = SDL_GetTicks();
-      while (live.FramePosition() <= frame && SDL_GetTicks() - start < 2000)
+      const auto start = SDL_GetTicksNS();
+      while (live.FramePosition() <= frame &&
+             SDL_GetTicksNS() - start < SDL_SECONDS_TO_NS(2))
         SDL_Delay(5);
       check(live.FramePosition() > frame, "menu device did not advance");
     };
     wait_for_audio(595350);
+    const auto before = live.FramePosition();
+    check(!live.ChangeOutput("missing-test-audio-device") &&
+              live.DeviceId() == original && live.FramePosition() >= before,
+          "missing output interrupted the live preview");
+    check(live.ChangeOutput(outputs.front()) && live.DeviceId() &&
+              live.FramePosition() >= before,
+          "named output reset the live preview");
+    wait_for_audio(live.FramePosition());
+    const auto id = live.DeviceId();
     check(live.DeviceRemoved(id) && !live.DeviceId(),
           "disconnect did not release menu output");
     auto stopped = live.FramePosition();
@@ -516,14 +523,15 @@ int main(int argc, char** argv) try {
     check(live.DeviceAdded() && live.DeviceId() && !live.DeviceAdded(),
           "menu did not reconnect once");
     wait_for_audio(stopped);
+    check(live.ChangeOutput("") && live.DeviceId(),
+          "could not restore default playback device");
+    wait_for_audio(live.FramePosition());
     live.Suspend();
     check(!live.DeviceAdded() && !live.DeviceId(),
           "suspended menu stole output");
   }
-  SDL_Quit();
-  std::cout << "Menu audio offline mixer passed\n";
+  std::cout << "Menu mixer, preview, output switching and reconnect passed\n";
 } catch (const std::exception& e) {
-  SDL_Quit();
   std::cerr << "Menu audio test failed: " << e.what() << '\n';
   return 1;
 }

@@ -4,7 +4,8 @@
 #include <utility>
 
 #ifdef __APPLE__
-#include <SDL.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 #endif
 
 #include "actors/shirt.h"
@@ -43,7 +44,7 @@ bool MountLibrary(Launch& request, Rom& library, bool no_arguments) {
   if (no_arguments || request.choose_rom) {
     // 让 SDL 首先注册 Cocoa 应用，保留菜单栏和 Cmd+Q 的退出确认。
     SDL_SetMainReady();
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) < 0)
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
       throw std::runtime_error(SDL_GetError());
 
     struct PanelVideo {

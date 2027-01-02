@@ -284,8 +284,8 @@ OptionMenu::Action OptionMenu::Key(SDL_Keycode key, double now) {
     if (!info) {
       if (vertical || horizontal || key == SDLK_TAB)
         yes_ = !yes_;
-      if (key == SDLK_y || key == SDLK_n)
-        return Answer(key == SDLK_y, now);
+      if (key == SDLK_Y || key == SDLK_N)
+        return Answer(key == SDLK_Y, now);
     }
     return Action::kNone;
   }
@@ -297,7 +297,7 @@ OptionMenu::Action OptionMenu::Key(SDL_Keycode key, double now) {
     if (back)
       return Action::kBack;
     // 顶层的手柄 Y 映射为 T。Start 和 A 仍触发当前行的原版确认动作。
-    if (key == SDLK_o || key == SDLK_t)
+    if (key == SDLK_O || key == SDLK_T)
       return Action::kExtended;
     if (confirm && row_ < 3)
       SelectPage(Page(row_ + 1), 0, now);
@@ -310,7 +310,7 @@ OptionMenu::Action OptionMenu::Key(SDL_Keycode key, double now) {
     }
   } else if (horizontal)
     Adjust(key == SDLK_RIGHT ? 1 : -1);
-  else if (key == SDLK_r)
+  else if (key == SDLK_R)
     Ask(Dialog::kReset, now);
   else if (back || confirm) {
     if (draft_ == saved_)

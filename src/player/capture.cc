@@ -7,7 +7,7 @@
 #include <iostream>
 #include <sstream>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "app/input.h"
 #include "gameplay/hud.h"
@@ -136,9 +136,10 @@ double FrameCapture::Time(Show& show, bool starting) {
       device_at_sample_ = show.audio->OutputPosition();
       if (live_.empty()) {
         const auto* driver = SDL_GetCurrentAudioDriver();
+        const auto timing = show.audio->OutputTiming();
         std::cout << "Sync driver=" << (driver ? driver : "unknown")
-                  << " rate=" << show.audio->SampleRate()
-                  << " block=" << kAudioBlockFrames
+                  << " source=" << show.audio->SampleRate()
+                  << " rate=" << timing.rate << " block=" << timing.frames
                   << " volume=" << opts_.trace_volume
                   << " duration=" << show.Duration() << std::endl;
       } else if (sampled_at_ - started_ >
@@ -202,6 +203,12 @@ bool FrameCapture::TracePlayback(const Show& show, double draw,
                    show.actor_clock.Ratio(accepted), show.pose_ratio,
                    show.pose_steps, device_at_sample_, submit_device, draw,
                    frame_id});
+  if (opts_.trace_sync) {
+    // 设备可能在播放中发生变化，不能用写盘时的设备格式覆盖整段记录。
+    const auto timing = show.audio->OutputTiming();
+    live_.back().output_rate = timing.rate;
+    live_.back().output_frames = timing.frames;
+  }
   if (opts_.trace_sync ||
       live_.size() < static_cast<std::size_t>(opts_.trace_frames))
     return false;
@@ -230,7 +237,8 @@ void FrameCapture::WriteTrace(const Show& show) {
   std::ofstream out(opts_.output / "playback.csv");
   out << "frame,wall_s,submit_s,music_s,dsc_s,M,pose_ratio,pose_steps";
   if (opts_.trace_sync)
-    out << ",device_s,submit_device_s,duration_s,rate_hz,buffer_frames,draw_s,completed";
+    out << ",device_s,submit_device_s,duration_s,rate_hz,buffer_frames,draw_s,"
+           "completed,source_rate_hz";
 #ifdef ANYDIVA_METAL_PRESENT
   if (opts_.trace_sync && present_)
     out << ",present_status,present_s";
@@ -243,8 +251,9 @@ void FrameCapture::WriteTrace(const Show& show) {
         << f.pose_ratio << ',' << f.pose_steps;
     if (opts_.trace_sync)
       out << ',' << f.device << ',' << f.submit_device << ',' << show.Duration()
-          << ',' << show.audio->SampleRate() << ',' << kAudioBlockFrames << ','
-          << f.draw << ',' << (show.finished && i + 1 == live_.size());
+          << ',' << f.output_rate << ',' << f.output_frames << ',' << f.draw
+          << ',' << (show.finished && i + 1 == live_.size()) << ','
+          << show.audio->SampleRate();
 #ifdef ANYDIVA_METAL_PRESENT
     if (opts_.trace_sync && present_) {
       const auto found = presented.find(f.frame_id);

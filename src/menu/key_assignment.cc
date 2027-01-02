@@ -87,18 +87,18 @@ bool ValidKey(SDL_Keycode key) {
          !(key >= SDLK_F1 && key <= SDLK_F12) &&
          !(key >= SDLK_F13 && key <= SDLK_F24) &&
          (key <= 0x10ffff || (key > SDLK_SCANCODE_MASK &&
-                              key < SDLK_SCANCODE_MASK + SDL_NUM_SCANCODES));
+                              key < SDLK_SCANCODE_MASK + SDL_SCANCODE_COUNT));
 }
 
 // 对照 611528 的候选表，只捕获能和 SDL 明确对应的按键。未识别的原版码不猜测。
 bool CanCaptureKey(SDL_Keycode key) {
-  if ((key >= SDLK_0 && key <= SDLK_9) || (key >= SDLK_a && key <= SDLK_z) ||
+  if ((key >= SDLK_0 && key <= SDLK_9) || (key >= SDLK_A && key <= SDLK_Z) ||
       (key >= SDLK_INSERT && key <= SDLK_UP) ||
       (key >= SDLK_KP_DIVIDE && key <= SDLK_KP_PERIOD) ||
       (key >= SDLK_LCTRL && key <= SDLK_RALT && key != SDLK_LGUI))
     return true;
   constexpr SDL_Keycode extra[]{
-      SDLK_MINUS,     SDLK_EQUALS,      SDLK_QUOTE,        SDLK_BACKQUOTE,
+      SDLK_MINUS,     SDLK_EQUALS,      SDLK_APOSTROPHE,   SDLK_GRAVE,
       SDLK_BACKSLASH, SDLK_LEFTBRACKET, SDLK_RIGHTBRACKET, SDLK_SEMICOLON,
       SDLK_COMMA,     SDLK_PERIOD,      SDLK_SLASH,        SDLK_TAB,
       SDLK_SPACE,     SDLK_BACKSPACE,   SDLK_RETURN,       SDLK_APPLICATION,
@@ -110,40 +110,40 @@ bool CanCaptureKey(SDL_Keycode key) {
 bool ValidButton(int code, bool capture) {
   if (code == InputMapping::kLeftTrigger || code == InputMapping::kRightTrigger)
     return true;
-  if (code <= 0 || code > SDL_CONTROLLER_BUTTON_MAX ||
+  if (code <= 0 || code > SDL_GAMEPAD_BUTTON_COUNT ||
       InputMapping::ReservedButton(code))
     return false;
   if (!capture)
     return true;
-  return code <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT + 1 &&
-         code != SDL_CONTROLLER_BUTTON_LEFTSTICK + 1 &&
-         code != SDL_CONTROLLER_BUTTON_RIGHTSTICK + 1;
+  return code <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1 &&
+         code != SDL_GAMEPAD_BUTTON_LEFT_STICK + 1 &&
+         code != SDL_GAMEPAD_BUTTON_RIGHT_STICK + 1;
 }
 
 // 仅改键页使用这一套导航。捕获过程中手柄 A/B 和键盘 Enter 均能作为演奏键。
 SDL_Keycode MenuCommand(uint8_t button) {
   switch (button) {
-    case SDL_CONTROLLER_BUTTON_DPAD_UP:
+    case SDL_GAMEPAD_BUTTON_DPAD_UP:
       return SDLK_UP;
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
       return SDLK_DOWN;
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
       return SDLK_LEFT;
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
       return SDLK_RIGHT;
-    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
-      return SDLK_q;
-    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
-      return SDLK_e;
-    case SDL_CONTROLLER_BUTTON_A:
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+      return SDLK_Q;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+      return SDLK_E;
+    case SDL_GAMEPAD_BUTTON_SOUTH:
       return SDLK_RETURN;
-    case SDL_CONTROLLER_BUTTON_B:
-    case SDL_CONTROLLER_BUTTON_BACK:
+    case SDL_GAMEPAD_BUTTON_EAST:
+    case SDL_GAMEPAD_BUTTON_BACK:
       return SDLK_ESCAPE;
-    case SDL_CONTROLLER_BUTTON_X:
-      return SDLK_t;
-    case SDL_CONTROLLER_BUTTON_Y:
-      return SDLK_r;
+    case SDL_GAMEPAD_BUTTON_WEST:
+      return SDLK_T;
+    case SDL_GAMEPAD_BUTTON_NORTH:
+      return SDLK_R;
     default:
       return SDLK_UNKNOWN;
   }
@@ -157,9 +157,9 @@ std::string BindingName(bool controller, int value) {
     return "LT";
   if (controller && value == InputMapping::kRightTrigger)
     return "RT";
-  const char* name = controller ? SDL_GameControllerGetStringForButton(
-                                      SDL_GameControllerButton(value - 1))
-                                : SDL_GetKeyName(value);
+  const char* name =
+      controller ? SDL_GetGamepadStringForButton(SDL_GamepadButton(value - 1))
+                 : SDL_GetKeyName(SDL_Keycode(value));
   return name && *name ? std::string(name) : std::to_string(value);
 }
 }  // namespace
@@ -196,17 +196,18 @@ uint64_t InputMapping::Sources(int lane) {
 
 // 60BC3D 逐页检查六个必填行，组合允许全部留空。设备之间不做交叉查重。
 std::string InputMapping::Conflicts(bool require_rows) const {
-  for (bool controller : {true, false}) {
-    const auto& page = controller ? buttons : keys;
-    const std::string device = controller ? "手柄 " : "键盘 ";
+  // SDL3 键码是无符号数，手柄槽沿用旧存档中的整数编号。
+  auto check = [&](const auto& page, const std::string& device,
+                   auto valid) -> std::string {
     for (const auto& row : kRows) {
       bool filled = false;
       for (int i = 0; i < row.Size(); ++i) {
-        const int slot = row.slots[i], code = page[slot];
+        const int slot = row.slots[i];
+        const auto code = page[slot];
         if (!code)
           continue;
         filled = true;
-        if (controller ? !ValidButton(code, false) : !ValidKey(code))
+        if (!valid(code))
           return device + "无效或保留按键  " + SlotName(slot);
         const auto other =
             std::find(page.begin(), page.end(), code) - page.begin();
@@ -216,8 +217,11 @@ std::string InputMapping::Conflicts(bool require_rows) const {
       if (require_rows && !row.chord && !filled)
         return device + row.label + " 至少需要一个按键";
     }
-  }
-  return {};
+    return {};
+  };
+  auto conflict = check(buttons, "手柄 ",
+                        [](int code) { return ValidButton(code, false); });
+  return conflict.empty() ? check(keys, "键盘 ", ValidKey) : conflict;
 }
 
 int KeyAssignment::Slot() const {
@@ -225,7 +229,7 @@ int KeyAssignment::Slot() const {
 }
 
 int KeyAssignment::Value(int slot) const {
-  return controller_ ? draft_.buttons[slot] : draft_.keys[slot];
+  return controller_ ? draft_.buttons[slot] : int(draft_.keys[slot]);
 }
 
 void KeyAssignment::Set(int slot, int value) {
@@ -299,14 +303,14 @@ void KeyAssignment::Navigate(SDL_Keycode command) {
     Apply();
   } else if (enter) {
     prompt_ = Prompt::kCapture;
-  } else if (command == SDLK_t || command == SDLK_DELETE ||
+  } else if (command == SDLK_T || command == SDLK_DELETE ||
              command == SDLK_BACKSPACE) {
     Set(Slot(), 0);
-  } else if (command == SDLK_r) {
+  } else if (command == SDLK_R) {
     prompt_ = Prompt::kReset;
     confirm_ = true;
     message_ = "恢复键盘和手柄两页的默认分配吗？";
-  } else if (command == SDLK_q || command == SDLK_e) {
+  } else if (command == SDLK_Q || command == SDLK_E) {
     controller_ = !controller_;
   } else if (vertical) {
     row_ = (row_ + (command == SDLK_UP ? -1 : 1) + kRowsCount) % kRowsCount;
@@ -319,21 +323,21 @@ void KeyAssignment::Navigate(SDL_Keycode command) {
 }
 
 void KeyAssignment::Process(const SDL_Event& event) {
-  const bool pad = event.type == SDL_CONTROLLERBUTTONDOWN;
-  if (pad && event.cbutton.button >= SDL_CONTROLLER_BUTTON_MAX)
+  const bool pad = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+  if (pad && event.gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT)
     return;
-  if (!pad && (event.type != SDL_KEYDOWN || event.key.repeat))
+  if (!pad && (event.type != SDL_EVENT_KEY_DOWN || event.key.repeat))
     return;
   if (prompt_ == Prompt::kCapture) {
-    if ((!pad && event.key.keysym.sym == SDLK_ESCAPE) ||
-        (pad && event.cbutton.button == SDL_CONTROLLER_BUTTON_BACK)) {
+    if ((!pad && event.key.key == SDLK_ESCAPE) ||
+        (pad && event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)) {
       CancelPrompt();
     } else if (controller_ == pad) {
-      Capture(pad ? int(event.cbutton.button) + 1 : event.key.keysym.sym);
+      Capture(pad ? int(event.gbutton.button) + 1 : int(event.key.key));
     }
     return;
   }
-  Navigate(pad ? MenuCommand(event.cbutton.button) : event.key.keysym.sym);
+  Navigate(pad ? MenuCommand(event.gbutton.button) : event.key.key);
 }
 
 void KeyAssignment::Trigger(int code) {
@@ -409,7 +413,7 @@ void KeyAssignment::DrawActions() {
     ImGui::SameLine();
     if (ImGui::Button("清空当前槽")) {
       CancelPrompt();
-      Navigate(SDLK_t);
+      Navigate(SDLK_T);
     }
     return;
   }
@@ -424,10 +428,10 @@ void KeyAssignment::DrawActions() {
     return;
   }
   if (ImGui::Button("清空当前槽  T"))
-    Navigate(SDLK_t);
+    Navigate(SDLK_T);
   ImGui::SameLine();
   if (ImGui::Button("恢复默认  R"))
-    Navigate(SDLK_r);
+    Navigate(SDLK_R);
   ImGui::SameLine();
   if (ImGui::Button("应用并返回  Esc"))
     Apply();
@@ -448,10 +452,10 @@ void KeyAssignment::Draw(int devices, const char* name) {
                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
     ImGui::BeginDisabled(prompt_ != Prompt::kNone);
     if (ImGui::RadioButton("键盘", !controller_) && controller_)
-      Navigate(SDLK_q);
+      Navigate(SDLK_Q);
     ImGui::SameLine();
     if (ImGui::RadioButton("手柄", controller_) && !controller_)
-      Navigate(SDLK_e);
+      Navigate(SDLK_E);
     ImGui::SameLine();
     ImGui::Text("Q / E 切换    手柄 %d 个    %s", devices,
                 name ? name : "未连接");

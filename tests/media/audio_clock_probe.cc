@@ -3,14 +3,17 @@
 #ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
 #endif
-#include <chrono>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
-#include <thread>
+#include <string>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include "media/audio_output.h"
+#include "platform/playback_ticks.h"
 
 namespace {
 using namespace anydiva;
@@ -26,23 +29,22 @@ void Run(const fs::path& path, const fs::path& csv, int fps, int count) {
   std::ofstream out(csv);
   out.exceptions(std::ios::badbit | std::ios::failbit);
   out << std::setprecision(15) << "frame,wall,queued,player\n";
+  const auto timing = a.OutputTiming();
   std::cout << SDL_GetCurrentAudioDriver() << " rate=" << a.SampleRate()
-            << '\n';
-  const auto start = Clock::now();
+            << " output_rate=" << timing.rate
+            << " output_frames=" << timing.frames
+            << " block_ms=" << timing.Seconds() * 1000 << '\n';
+  const Uint64 start = platform::PlaybackTicksNS();
   a.Pause(false);
   for (int i = 0; i < count; ++i) {
-    const auto due =
-        start + std::chrono::duration_cast<Clock::duration>(
-                    std::chrono::duration<double>(double(i) / fps));
-    while (Clock::now() < due) {
-      const auto delay = due - Clock::now();
-      if (delay > std::chrono::milliseconds(2))
-        std::this_thread::sleep_for(delay - std::chrono::milliseconds(1));
-      else
-        std::this_thread::yield();
+    // 每帧相对同一起点定时。单次超时不累加到后续帧，也不让无符号差值回绕。
+    const Uint64 due = SDL_SECONDS_TO_NS(i) / fps;
+    Uint64 elapsed = platform::PlaybackTicksNS() - start;
+    while (elapsed < due) {
+      SDL_DelayPrecise(due - elapsed);
+      elapsed = platform::PlaybackTicksNS() - start;
     }
-    const auto wall =
-        std::chrono::duration<double>(Clock::now() - start).count();
+    const double wall = elapsed / double(SDL_NS_PER_SECOND);
     const auto sample = a.Time();
     out << i << ',' << wall << ',' << a.OutputPosition() << ',' << sample
         << '\n';
@@ -57,6 +59,9 @@ int main(int argc, char** argv) {
     if (argc != 5)
       throw std::invalid_argument(
           "audio_clock_probe song.ogg output.csv fps count");
+    SDL_SetMainReady();
+    if (!anydiva::EnsureAudioOutput())
+      throw std::runtime_error(SDL_GetError());
     Run(argv[1], argv[2], std::stoi(argv[3]), std::stoi(argv[4]));
     SDL_Quit();
     return 0;

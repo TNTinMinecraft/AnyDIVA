@@ -176,7 +176,7 @@ void TestCatalog(bool mobile) {
   tap(92, search_y);
   Require(picked, "file menu directory picker");
 
-  library.Key(SDLK_o, false);
+  library.Key(SDLK_O, false);
   probe.Frame();
   probe.Frame();
   const auto* modal = ImGui::GetTopMostPopupModal();

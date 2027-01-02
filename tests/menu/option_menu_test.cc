@@ -9,6 +9,7 @@
 #include <string>
 
 #include "app/preferences.h"
+#include "menu/key_assignment.h"
 #include "menu/settings_layout.h"
 
 namespace {
@@ -69,12 +70,12 @@ void Timeout() {
               m.Prompt() == Dialog::kFailed,
           "disconnected device fallback");
   m.Key(SDLK_ESCAPE, 20);
-  m.Key(SDLK_r, 21);
+  m.Key(SDLK_R, 21);
   Require(m.Prompt() == Dialog::kReset && !m.Yes(), "reset prompt");
-  Require(m.Key(SDLK_y, 22) == Action::kPreview && m.Draft().theme == 1 &&
+  Require(m.Key(SDLK_Y, 22) == Action::kPreview && m.Draft().theme == 1 &&
               m.Draft().volume[1] == .7f,
           "reset values");
-  Require(m.Key(SDLK_y, 23) == Action::kKeep && m.Saved() == m.Draft(),
+  Require(m.Key(SDLK_Y, 23) == Action::kKeep && m.Saved() == m.Draft(),
           "save preview");
   m.Key(SDLK_ESCAPE, 24);
   Require(m.Current() == Page::kTop && m.Row() == 0, "sound exit");
@@ -135,8 +136,8 @@ void DisplaySizes() {
     m.Key(SDLK_RETURN, 0);
     Require(m.Tick(15) == Action::kRevert && w == values.system.window,
             "display timeout lost original custom size");
-    m.Key(SDLK_r, 16);
-    Require(m.Key(SDLK_y, 16) == Action::kPreview &&
+    m.Key(SDLK_R, 16);
+    Require(m.Key(SDLK_Y, 16) == Action::kPreview &&
                 w == WindowChoice{0, 2, 1920, 1080},
             "display reset should preview primary fullscreen");
   }
@@ -162,10 +163,10 @@ void DisplayAndGraphics() {
   Require(m.Draft().system.window.width == 1600, "new monitor bounds");
   m.Key(SDLK_ESCAPE, 1);
   Require(m.Prompt() == Dialog::kDiscard, "discard prompt");
-  m.Key(SDLK_n, 1);
+  m.Key(SDLK_N, 1);
   Require(m.Draft().system.window.display == 1, "cancel discard");
   m.Key(SDLK_ESCAPE, 1);
-  m.Key(SDLK_y, 1);
+  m.Key(SDLK_Y, 1);
   Require(m.Current() == Page::kTop && m.Row() == 1 && m.Draft() == m.Saved(),
           "discard");
   m.Focus(2, 1);
@@ -216,15 +217,15 @@ void GraphicsPresets() {
   check(2, {100, 4, 4}, 0);
   m.Focus(0, 17);
   m.Key(SDLK_LEFT, 17);
-  m.Key(SDLK_r, 17);
-  Require(m.Key(SDLK_y, 17) == Action::kPreview, "reset graphics");
+  m.Key(SDLK_R, 17);
+  Require(m.Key(SDLK_Y, 17) == Action::kPreview, "reset graphics");
   check(2, {100, 4, 4}, 0);
 }
 
 void RootCommands() {
   auto m = MakeMenu();
-  Require(m.Key(SDLK_o, 0) == Action::kExtended &&
-              m.Key(SDLK_t, 0) == Action::kExtended &&
+  Require(m.Key(SDLK_O, 0) == Action::kExtended &&
+              m.Key(SDLK_T, 0) == Action::kExtended &&
               m.Current() == Page::kTop,
           "keyboard O and gamepad Y open the same extended menu");
   m.Key(SDLK_UP, 1);
@@ -232,7 +233,7 @@ void RootCommands() {
   m.Key(SDLK_RETURN, 2);
   Require(m.Key(SDLK_RETURN, 3) == Action::kNone, "save default must cancel");
   m.Key(SDLK_RETURN, 4);
-  Require(m.Key(SDLK_y, 4) == Action::kSave, "manual save");
+  Require(m.Key(SDLK_Y, 4) == Action::kSave, "manual save");
   m.SaveResult(true, 4);
   m.Key(SDLK_ESCAPE, 5);
   m.Focus(3, 6);
@@ -293,6 +294,44 @@ void ArchiveStatus() {
           "active DLC archives");
 }
 
+// 旧配置中方向键使用带掩码的键码，手柄按钮编号从 1 开始。L3 允许沿用。
+void EditBindings(anydiva::Preferences& prefs) {
+  auto mapping = anydiva::InputMapping::Defaults();
+  mapping.keys[16] = 0x40000052;
+  mapping.buttons[16] = 8;
+  anydiva::KeyAssignment editor(mapping);
+  auto key = [&](SDL_Keycode code) {
+    SDL_Event event{};
+    event.key.type = SDL_EVENT_KEY_DOWN;
+    event.key.key = code;
+    editor.Process(event);
+  };
+  auto button = [&](SDL_GamepadButton code) {
+    SDL_Event event{};
+    event.gbutton.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    event.gbutton.button = Uint8(code);
+    editor.Process(event);
+  };
+  key(SDLK_RETURN);
+  key(SDLK_APOSTROPHE);
+  key(SDLK_RIGHT);
+  key(SDLK_RETURN);
+  key(SDLK_GRAVE);
+  button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+  button(SDL_GAMEPAD_BUTTON_SOUTH);  // 捕获第二列的 Y
+  button(SDL_GAMEPAD_BUTTON_SOUTH);  // 改为已占用的 A
+  button(SDL_GAMEPAD_BUTTON_SOUTH);  // 确认交换
+  button(SDL_GAMEPAD_BUTTON_EAST);
+  const auto* result = editor.Result();
+  Require(result && result->keys[0] == 39 && result->keys[6] == 96 &&
+              result->keys[16] == SDLK_UP && result->buttons[6] == 1 &&
+              result->buttons[8] == 4 &&
+              result->buttons[16] == SDL_GAMEPAD_BUTTON_LEFT_STICK + 1,
+          "keyboard or gamepad bindings changed during migration");
+  std::copy(result->keys.begin(), result->keys.end(), prefs.keys.begin());
+  prefs.buttons = result->buttons;
+}
+
 // 使用构建目录的专用临时文件，验证保存值不会影响安装目录中的玩家配置。
 void RoundTrip(const std::filesystem::path& folder) {
   const auto stamp =
@@ -307,10 +346,12 @@ void RoundTrip(const std::filesystem::path& folder) {
   p.system.auto_save = false;
   p.dlc_enabled = false;
   p.menu_language = "tw";
+  EditBindings(p);
   Require(p.Save(file), "save preferences");
   auto q = anydiva::Preferences::Load(file);
   Require(q.error.empty() && q.system == p.system && !q.dlc_enabled &&
-              q.menu_language == "tw",
+              q.menu_language == "tw" && q.keys == p.keys &&
+              q.buttons == p.buttons,
           "preference round trip");
   std::filesystem::remove(file);
   std::filesystem::remove(temp);

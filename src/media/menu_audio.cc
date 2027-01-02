@@ -1,7 +1,5 @@
 #include "media/menu_audio.h"
 
-#include <SDL.h>
-
 #include "media/audio_output.h"
 #include "media/hitsound.h"
 #define STB_VORBIS_HEADER_ONLY
@@ -31,24 +29,6 @@ namespace {
 using Pcm = std::vector<std::int16_t>;
 constexpr int kOutputRate = hit_internal::kSampleRate;
 constexpr size_t kMaxVoices = 32;
-
-// 静音和挂起时不得调用。各输出共享 SDL 音频子系统，避免重复递增初始化计数。
-bool EnsureAudio() {
-  return (SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) ||
-         SDL_InitSubSystem(SDL_INIT_AUDIO) == 0;
-}
-
-// SDL 的单输出驱动要求先关旧流再开新流。只为仍可用的目标重试，防止拔出设备打断旧流。
-bool CanRetryExclusive(const std::string& name) {
-  if (name.empty())
-    return true;
-  const int count = SDL_GetNumAudioDevices(0);
-  for (int i = 0; i < count; ++i)
-    if (const auto* device = SDL_GetAudioDeviceName(i, 0);
-        device && name == device)
-      return true;
-  return false;
-}
 
 // 解码后统一为 44.1 kHz 交错立体声，缓存与混音器共享只读样本。循环点以秒计，负数表示缺失。
 struct Decoded {
@@ -401,7 +381,7 @@ struct MenuAudio::State {
 
   std::array<HitCache, 4> recent_hits;
   size_t next_hit{};
-  SDL_AudioDeviceID device{};
+  SDL_AudioStream* stream{};
   using Clock = std::chrono::steady_clock;
   Clock::time_point retry_open{};
   std::mutex mutex;
@@ -571,52 +551,40 @@ struct MenuAudio::State {
   }
 
   // SDL 和离线验证共用此入口。回调不读文件、不分配 PCM，也不等待试听队列。
-  static void SDLCALL Callback(void* ptr, Uint8* bytes, int size) noexcept {
-    auto& s = *static_cast<State*>(ptr);
-    std::lock_guard lock(s.mutex);
-    std::memset(bytes, 0, size_t(size));
-    if (s.suspended)
+  void Mix(std::span<std::int16_t> stereo) noexcept {
+    std::lock_guard lock(mutex);
+    std::fill(stereo.begin(), stereo.end(), 0);
+    if (suspended)
       return;
-    const size_t frames = size_t(size) / (2 * sizeof(std::int16_t));
-    auto* out = reinterpret_cast<std::int16_t*>(bytes);
-    MixTrack(s.outgoing, true, out, frames);
-    MixTrack(s.bgm, false, out, frames);
-    for (auto& voice : s.voices)
-      MixVoice(voice, out, frames, s.se_volume);
-    MixVoice(s.hit_preview, out, frames, s.button_volume);
-  }
-
-  // 菜单和试听共用固定格式。SDL 回调借用当前 State，直到设备关闭。
-  SDL_AudioSpec Wanted() noexcept {
-    SDL_AudioSpec wanted{};
-    wanted.freq = kOutputRate;
-    wanted.format = AUDIO_S16SYS;
-    wanted.channels = 2;
-    wanted.samples = 1024;
-    wanted.callback = Callback;
-    wanted.userdata = this;
-    return wanted;
+    const auto frames = stereo.size() / 2;
+    MixTrack(outgoing, true, stereo.data(), frames);
+    MixTrack(bgm, false, stereo.data(), frames);
+    for (auto& voice : voices)
+      MixVoice(voice, stereo.data(), frames, se_volume);
+    MixVoice(hit_preview, stereo.data(), frames, button_volume);
   }
 
   // 剧场可能还在后台关闭旧设备，失败时只延迟重试一次。
   void Open(bool allow_retry = true) noexcept {
-    if (device || silent || suspended)
+    if (stream || silent || suspended)
       return;
     retry_open = {};
-    if (EnsureAudio())
-      device = OpenAudioOutput(Wanted());
-    if (device)
-      SDL_PauseAudioDevice(device, 0);
-    else if (allow_retry)
+    if (EnsureAudioOutput())
+      stream =
+          OpenAudioOutput(kOutputRate, FeedStereo<State, &State::Mix>, this);
+    if (stream && SDL_ResumeAudioStreamDevice(stream))
+      return;
+    Close();
+    if (allow_retry)
       retry_open = Clock::now() + std::chrono::milliseconds(400);
   }
 
   // 关闭会等待 SDL 回调完成，调用方必须先释放混音锁。
   void Close() noexcept {
     retry_open = {};
-    if (device) {
-      SDL_CloseAudioDevice(device);
-      device = 0;
+    if (stream) {
+      SDL_DestroyAudioStream(stream);
+      stream = nullptr;
     }
   }
 
@@ -717,7 +685,7 @@ bool MenuAudio::PreviewHit(int category, int id, int pv,
     if (!sample.pcm)
       return false;
     state_->Open();
-    if (!state_->silent && !state_->device)
+    if (!state_->silent && !state_->stream)
       return false;
     std::lock_guard lock(state_->mutex);
     state_->signal = sample.signal;
@@ -743,7 +711,7 @@ bool MenuAudio::Operation(std::string_view name, float gain) noexcept {
       return false;
     // 无输出时不积压按键音，避免重连后补播。
     state_->Open();
-    if (!state_->device && !state_->silent)
+    if (!state_->stream && !state_->silent)
       return false;
     auto& entry = it->second;
     if (!entry.cached.pcm)
@@ -832,13 +800,18 @@ void MenuAudio::StopPreview(bool restore_theme) noexcept {
 void MenuAudio::Stop() noexcept {
   state_->CancelTheme();
   state_->CancelPreview();
-  std::lock_guard lock(state_->mutex);
-  state_->bgm = {};
-  state_->outgoing = {};
-  state_->signal = false;
-  state_->hit_preview = {};
-  for (auto& v : state_->voices)
-    v.active = false;
+  {
+    std::lock_guard lock(state_->mutex);
+    state_->bgm = {};
+    state_->outgoing = {};
+    state_->signal = false;
+    state_->hit_preview = {};
+    for (auto& v : state_->voices)
+      v.active = false;
+  }
+  // 回调先持有流锁，再取得混音锁。清空重采样余量时必须已释放混音锁。
+  if (state_->stream)
+    SDL_ClearAudioStream(state_->stream);
 }
 
 // 进入演出时保留主题，正在试听的片段和一次性操作音不在返回时补播。
@@ -873,7 +846,7 @@ void MenuAudio::Update() noexcept {
   }
   state_->ReleaseTail();
   // 只有挂起前的主题或试听仍在等待输出时才重试，避免空闲菜单占用演出设备。
-  if (!state_->device && state_->retry_open != State::Clock::time_point{} &&
+  if (!state_->stream && state_->retry_open != State::Clock::time_point{} &&
       state_->bgm.active && State::Clock::now() >= state_->retry_open)
     state_->Open(false);
   state_->PollTheme();
@@ -897,33 +870,36 @@ bool MenuAudio::ChangeOutput(const std::string& name) {
     SetAudioOutput(name);
     return true;
   }
-  if (!EnsureAudio())
+  if (!EnsureAudioOutput())
     return false;
-  const auto wanted = state_->Wanted();
-  // 新设备保持暂停。先让旧回调退出再启动新设备，避免同一段音乐同时被推进两次。
-  auto candidate = SelectAudioOutput(wanted, name);
-  if (!candidate && state_->device && CanRetryExclusive(name)) {
-    state_->Close();
-    candidate = SelectAudioOutput(wanted, name);
-    if (!candidate)
-      state_->Open();
-  }
+  // SDL3 允许同一物理设备打开多个逻辑流。候选流进入播放前，先暂停旧回调。
+  auto selected = name;
+  auto* candidate = OpenNamedAudioOutput(
+      kOutputRate, FeedStereo<State, &State::Mix>, state_.get(), name);
   if (!candidate)
     return false;
+  if (state_->stream)
+    SDL_PauseAudioStreamDevice(state_->stream);
+  if (!SDL_ResumeAudioStreamDevice(candidate)) {
+    SDL_DestroyAudioStream(candidate);
+    if (state_->stream)
+      SDL_ResumeAudioStreamDevice(state_->stream);
+    return false;
+  }
   state_->Close();
-  state_->device = candidate;
-  SDL_PauseAudioDevice(candidate, 0);
+  state_->stream = candidate;
+  SetAudioOutput(std::move(selected));
   return true;
 }
 
 std::uint32_t MenuAudio::DeviceId() const noexcept {
-  return state_->device;
+  return state_->stream ? SDL_GetAudioStreamDevice(state_->stream) : 0;
 }
 
 bool MenuAudio::DeviceRemoved(std::uint32_t id) noexcept {
-  if (!id || state_->device != id)
+  if (!id || DeviceId() != id)
     return false;
-  // SDL_CloseAudioDevice 会等待回调返回，关闭期间不能占用回调需要的锁。
+  // SDL_DestroyAudioStream 会等待回调返回，关闭期间不能占用回调需要的锁。
   state_->Close();
   state_->outgoing = {};
   state_->hit_preview = {};
@@ -939,11 +915,11 @@ bool MenuAudio::DeviceRemoved(std::uint32_t id) noexcept {
 }
 
 bool MenuAudio::DeviceAdded() noexcept {
-  if (state_->silent || state_->suspended || state_->device ||
+  if (state_->silent || state_->suspended || state_->stream ||
       !state_->bgm.active)
     return false;
   state_->Open();
-  return state_->device != 0;
+  return state_->stream != nullptr;
 }
 
 // 音量改动按 20 毫秒淡变，静音时同时截短旧轨的淡出尾音。
@@ -1007,8 +983,7 @@ bool MenuAudio::MixOffline(std::span<std::int16_t> stereo) noexcept {
   if (!state_->silent || stereo.empty() || stereo.size() % 2 ||
       stereo.size_bytes() > INT_MAX)
     return false;
-  State::Callback(state_.get(), reinterpret_cast<Uint8*>(stereo.data()),
-                  int(stereo.size_bytes()));
+  state_->Mix(stereo);
   return true;
 }
 }  // namespace anydiva

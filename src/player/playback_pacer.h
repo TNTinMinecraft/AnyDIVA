@@ -11,7 +11,7 @@ namespace anydiva::player {
 /// 交互演出的主线程节拍。限制采样频率，不改写音频、脚本时间或物理步长。
 class PlaybackPacer {
  public:
-  /// 一个播放器复用一个等待对象。平台无高精度计时器时使用标准库。
+  /// 交互演出按纳秒计时。无窗口核心测试保留标准库路径。
   PlaybackPacer() = default;
   PlaybackPacer(const PlaybackPacer&) = delete;
   PlaybackPacer& operator=(const PlaybackPacer&) = delete;
@@ -24,13 +24,15 @@ class PlaybackPacer {
 
  private:
   friend struct PlaybackPacerFixture;
-  using Clock = std::chrono::steady_clock;
+  using Tick = std::chrono::nanoseconds;
 
   /// 只在本拍可开始时更新期限，提前唤醒不能累积下一拍的等待时间。
-  bool TryAdvance(Clock::time_point now);
+  bool TryAdvance(Tick now);
 
-  std::optional<Clock::time_point> deadline_;
+  std::optional<Tick> deadline_;
+#ifdef __APPLE__
   platform::WaitTimer timer_;
+#endif
 };
 
 }  // namespace anydiva::player

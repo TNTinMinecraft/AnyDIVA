@@ -5,7 +5,25 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import compare_audio_clock
 import playback_sync
+
+
+class ProbeComparison(unittest.TestCase):
+    def test_restart_each_run(self):
+        rows = [(i / 60, i / 60 + .005, i / 60 + .001) for i in range(20)]
+        rows[-1] = (1., 1., 1.)
+        gaps = compare_audio_clock.summarize([rows, rows], 60)
+        for actual, expected in zip(gaps, [4., 1., 0.]):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_reject_rewind(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "probe.csv"
+            path.write_text("frame,wall,queued,player\n0,0,0,0\n1,.01,.01,.01\n"
+                            "2,.02,.01,.005\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "倒退"):
+                compare_audio_clock.read_run(path, 100)
 
 
 class SyncTrace(unittest.TestCase):

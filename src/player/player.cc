@@ -16,8 +16,10 @@
 #include "app/touch_pad.h"
 #include "gameplay/hud.h"
 #include "gameplay/rhythm.h"
+#include "media/audio_output.h"
 #include "media/hitsound.h"
 #include "pipeline/pipeline.h"
+#include "platform/native_window.h"
 #include "platform/window_input.h"
 #include "player/branch.h"
 #include "player/capture.h"
@@ -54,8 +56,7 @@ class Session {
   uint64_t load_sequence_{};
   bool paused_on_load_{};
   // 录屏中同一会话连续载入保留同一张图。原版选择规则未确认，按每次启动选取。
-  const int loading_background_ =
-      static_cast<int>(SDL_GetPerformanceCounter() % 5);
+  const int loading_background_ = static_cast<int>(SDL_GetTicksNS() % 5);
   bool loading_fallback_{};
 
   // 切换 DSC 分支时等新演出就绪后再跳回旧时刻，正常选曲没有这一状态。
@@ -188,9 +189,9 @@ class Session {
       if (keyboard != editing_) {
         editing_ = keyboard;
         if (keyboard)
-          SDL_StartTextInput();
+          SDL_StartTextInput(renderer_.Window());
         else
-          SDL_StopTextInput();
+          SDL_StopTextInput(renderer_.Window());
       }
 #endif
       if (opts_.backend == "noop")
@@ -309,9 +310,9 @@ class Session {
       return;
     touch_.Clear();
     SDL_Event removed{};
-    removed.type = SDL_CONTROLLERDEVICEREMOVED;
-    removed.cdevice.which = Input::kTouchPadID;
-    removed.cdevice.timestamp = SDL_GetTicks();
+    removed.type = SDL_EVENT_GAMEPAD_REMOVED;
+    removed.gdevice.which = Input::kTouchPadID;
+    removed.gdevice.timestamp = SDL_GetTicksNS();
     input_.Process(removed, player::LiveContext(show_.get(), catalog_->menu));
   }
 
@@ -346,24 +347,26 @@ class Session {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
 #ifdef __ANDROID__
-      if (event.type == SDL_APP_WILLENTERBACKGROUND ||
-          event.type == SDL_APP_TERMINATING || event.type == SDL_QUIT ||
-          (event.type == SDL_USEREVENT && event.user.code)) {
-        if (event.type == SDL_APP_WILLENTERBACKGROUND)
+      // SDL3 的应用生命周期通知只传给事件监听器。队列里收到的是窗口事件。
+      if (event.type == SDL_EVENT_WINDOW_MINIMIZED ||
+          event.type == SDL_EVENT_QUIT ||
+          (event.type == SDL_EVENT_USER && event.user.code)) {
+        if (event.type == SDL_EVENT_WINDOW_MINIMIZED)
           exit_ = PlayerExit::kBackground;
-        if (event.type == SDL_USEREVENT)
+        if (event.type == SDL_EVENT_USER)
           exit_ = PlayerExit::kDirectory;
         KeepPaused();
         catalog_->menu.quit = true;
         return;
       }
-      if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) &&
-          event.key.keysym.sym == SDLK_AC_BACK) {
-        event.key.keysym.sym = SDLK_ESCAPE;
-        event.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
+      if ((event.type == SDL_EVENT_KEY_DOWN ||
+           event.type == SDL_EVENT_KEY_UP) &&
+          event.key.key == SDLK_AC_BACK) {
+        event.key.key = SDLK_ESCAPE;
+        event.key.scancode = SDL_SCANCODE_ESCAPE;
         if (editing_) {
           ImGui::ClearActiveID();
-          SDL_StopTextInput();
+          SDL_StopTextInput(renderer_.Window());
           continue;
         }
         if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) &&
@@ -375,14 +378,14 @@ class Session {
 #endif
       // SDL 会先投递第一指模拟的鼠标按下。演奏时只收多指事件，保留松键以结束上页的点击。
       const bool pad = TouchPlay();
-      if (pad && ((event.type == SDL_MOUSEBUTTONDOWN &&
+      if (pad && ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                    event.button.which == SDL_TOUCH_MOUSEID) ||
-                  (event.type == SDL_MOUSEMOTION &&
+                  (event.type == SDL_EVENT_MOUSE_MOTION &&
                    event.motion.which == SDL_TOUCH_MOUSEID)))
         continue;
       if (!opts_.trace_sync)
         platform::ProcessUiEvent(event);
-      if (event.type == SDL_QUIT) {
+      if (event.type == SDL_EVENT_QUIT) {
         if (IsLoading())
           load_info_->Cancel();
         if (IsLoading() || show_ || catalog_.Pending()) {
@@ -391,7 +394,8 @@ class Session {
         }
         catalog_->menu.Close();
       }
-      if (event.type == SDL_AUDIODEVICEREMOVED && !event.adevice.iscapture) {
+      if (event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED &&
+          !event.adevice.recording) {
         catalog_->menu.AudioRemoved(event.adevice.which);
         if (auto* current = uploading_ ? uploading_->show.get() : show_.get()) {
           if (current->audio->DeviceRemoved(event.adevice.which))
@@ -400,45 +404,53 @@ class Session {
             current->hit->DeviceRemoved(event.adevice.which);
         }
       }
-      if (event.type == SDL_AUDIODEVICEADDED && !event.adevice.iscapture &&
-          !show_ && !IsLoading())
+      if (event.type == SDL_EVENT_AUDIO_DEVICE_ADDED &&
+          !event.adevice.recording && !show_ && !IsLoading())
         catalog_->menu.AudioAdded();
       // 整曲诊断只接受退出和设备事件，切换到其他应用不应暂停测量。
       if (opts_.trace_sync) {
-        if ((event.type == SDL_KEYDOWN &&
-             event.key.keysym.sym == SDLK_ESCAPE) ||
-            (event.type == SDL_WINDOWEVENT &&
-             event.window.event == SDL_WINDOWEVENT_CLOSE))
+        if ((event.type == SDL_EVENT_KEY_DOWN &&
+             event.key.key == SDLK_ESCAPE) ||
+            event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
           catalog_->menu.quit = true;
         continue;
       }
-      if (event.type == SDL_WINDOWEVENT &&
-          event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+      if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
         catalog_->menu.PauseGallery();
         KeepPaused();
       }
       input_.SetVibration(catalog_->menu.ControllerVibration());
       input_.SetArcadeController(catalog_->menu.ArcadeController(),
                                  catalog_->rom.root);
-      if (pad &&
-          (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERMOTION ||
-           event.type == SDL_FINGERUP)) {
-        if (event.type == SDL_FINGERDOWN &&
-            event.tfinger.touchId != SDL_MOUSE_TOUCHID)
+      if (pad && (event.type == SDL_EVENT_FINGER_DOWN ||
+                  event.type == SDL_EVENT_FINGER_MOTION ||
+                  event.type == SDL_EVENT_FINGER_UP ||
+                  event.type == SDL_EVENT_FINGER_CANCELED)) {
+        if (event.type == SDL_EVENT_FINGER_DOWN &&
+            event.tfinger.touchID != SDL_MOUSE_TOUCHID)
           using_controller_ = false;
         for (const auto& control :
              touch_.Process(event.tfinger, ImGui::GetIO().DisplaySize))
           RouteInput(control);
       } else {
-        if (event.type == SDL_CONTROLLERBUTTONDOWN ||
-            (event.type == SDL_CONTROLLERAXISMOTION &&
-             std::abs(int(event.caxis.value)) > 16000))
+        if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+            (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+             std::abs(int(event.gaxis.value)) > 16000))
           using_controller_ = true;
         RouteInput(event);
       }
     }
 #ifdef __ANDROID__
-    if (editing_ && !SDL_IsTextInputActive())
+    // SDL3 可合并快速切换的暂停与恢复事件。旧 Surface 即使仍被 bgfx
+    // 持有也可能已经失效，交回宿主为新窗口重建渲染会话。
+    if ((SDL_GetWindowFlags(renderer_.Window()) & SDL_WINDOW_MINIMIZED) ||
+        platform::AndroidSurfaceChanged(renderer_.Window())) {
+      KeepPaused();
+      catalog_->menu.quit = true;
+      exit_ = PlayerExit::kBackground;
+      return;
+    }
+    if (editing_ && !SDL_TextInputActive(renderer_.Window()))
       ImGui::ClearActiveID();
 #endif
     // 每轮取走一次边沿，包括菜单与读盘。不能让确认选曲或恢复键落到待判组。
@@ -456,14 +468,14 @@ class Session {
 
   // 全屏和截图适用于任意页面。准备资源期间只允许取消，不把按键传回选曲。
   void Dispatch(const SDL_KeyboardEvent& event) {
-    const bool press = event.type == SDL_KEYDOWN;
-    const auto key = event.keysym.sym;
+    const bool press = event.type == SDL_EVENT_KEY_DOWN;
+    const auto key = event.key;
     if (event.repeat &&
         (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_ESCAPE ||
          key == SDLK_SPACE || (key >= SDLK_F1 && key <= SDLK_F12)))
       return;
     if (!show_ && event.repeat &&
-        (key == SDLK_a || key == SDLK_DELETE || key == SDLK_p))
+        (key == SDLK_A || key == SDLK_DELETE || key == SDLK_P))
       return;
     if (press && key == SDLK_F11 && !catalog_->menu.PreviewingOptions())
       renderer_.ToggleFullscreen();
@@ -474,10 +486,10 @@ class Session {
         load_info_->Cancel();
     } else if (show_)
       show_->LiveEvent(event, renderer_, catalog_->menu);
-    else if (press && key == SDLK_F6 && (event.keysym.mod & KMOD_SHIFT))
+    else if (press && key == SDLK_F6 && (event.mod & SDL_KMOD_SHIFT))
       renderer_.CycleMsaa();
     else if (press)
-      catalog_->menu.Key(key, event.keysym.mod & KMOD_CTRL);
+      catalog_->menu.Key(key, event.mod & SDL_KMOD_CTRL);
   }
 
   // 单曲校准只属于当前 PV。观看 MV 不应覆盖演奏辅助与单曲值。
@@ -782,6 +794,9 @@ class Session {
 }  // namespace
 
 PlayerExit RunPlayer(Rom rom, const Options& opts, Renderer& renderer) {
+  // 在歌曲、试听或分支加载任务开始前由主线程初始化音频子系统。
+  if (opts.NeedsAudioOutput())
+    EnsureAudioOutput();
   return Session(std::move(rom), opts, renderer).Loop();
 }
 

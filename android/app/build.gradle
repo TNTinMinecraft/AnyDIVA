@@ -3,19 +3,25 @@ plugins {
 }
 
 def sdkCmake = '4.1.2'
-abstract class SdlJavaTask extends Exec {
+abstract class Sdl3JavaTask extends Exec {
     @OutputDirectory abstract DirectoryProperty getJavaDir()
+    @OutputDirectory abstract DirectoryProperty getAssetsDir()
 }
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
-    def prepareSdl = tasks.register("prepare${variant.name.capitalize()}SdlJava", SdlJavaTask) {
-        def cmake = androidComponents.sdkComponents.sdkDirectory.get().file("cmake/$sdkCmake/bin/cmake")
+    // AGP 按任务名分配生成目录，避免旧版 SDL 的 Java 文件进入本次编译。
+    def prepareSdl3 = tasks.register("prepare${variant.name.capitalize()}Sdl3Java", Sdl3JavaTask) {
+        def executable = File.separator == '\\' ? 'cmake.exe' : 'cmake'
+        def cmake = androidComponents.sdkComponents.sdkDirectory.get().file("cmake/$sdkCmake/bin/$executable")
         def script = file('../../cmake/Dependencies.cmake')
         inputs.file(script)
         doFirst {
-            commandLine cmake.asFile, "-DANYDIVA_SDL_JAVA_DIR=${javaDir.get().asFile}", '-P', script
+            commandLine cmake.asFile,
+                "-DANYDIVA_SDL_JAVA_DIR=${javaDir.get().asFile}",
+                "-DANYDIVA_SDL_ASSETS_DIR=${assetsDir.get().asFile}", '-P', script
         }
     }
-    variant.sources.java.addGeneratedSourceDirectory(prepareSdl) { it.javaDir }
+    variant.sources.java.addGeneratedSourceDirectory(prepareSdl3) { it.javaDir }
+    variant.sources.assets.addGeneratedSourceDirectory(prepareSdl3) { it.assetsDir }
 }
 
 android {

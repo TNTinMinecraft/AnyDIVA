@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-#include <SDL_keycode.h>
+#include <SDL3/SDL_keycode.h>
 
 namespace anydiva {
 

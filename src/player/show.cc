@@ -150,8 +150,8 @@ double Show::LoadMedia(const Rom& rom, ShowLoad* progress, Purpose purpose) {
   if (progress)
     progress->Checkpoint(ShowLoad::kSound);
   try {
-    const bool silent = (opts.muted && !opts.trace_sync) || opts.check ||
-                        purpose == Purpose::kAlternateBranch;
+    const bool silent =
+        !opts.NeedsAudioOutput() || purpose == Purpose::kAlternateBranch;
     audio = std::make_unique<Audio>(
         s.audio_path, silent, progress ? &progress->cancelled : nullptr,
         game ? timeline.end_time : timeline.PlaybackEnd(),

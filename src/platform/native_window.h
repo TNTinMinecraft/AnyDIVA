@@ -10,9 +10,15 @@ struct SDL_Window;
 
 namespace anydiva::platform {
 
+// Android 宿主持有供当前 bgfx 设备使用的 ANativeWindow 引用，设备关闭后再清除。
+inline constexpr char kAndroidRenderWindow[] = "anydiva.android.render_window";
+
+// SDL3 可以合并相邻的暂停、恢复事件，宿主和播放器都要核对实际 Surface。
+bool AndroidSurfaceChanged(SDL_Window* window);
+
 // 宽高与 SDL 鼠标坐标均为逻辑单位。离线抽帧可关闭高 DPI 以指定输出像素数。
 SDL_Window* CreateNativeWindow(const char* title, int width, int height,
-                               std::uint32_t flags, bool high_dpi = true);
+                               std::uint64_t flags, bool high_dpi = true);
 
 struct WindowMetrics {
   int width{}, height{}, pixel_width{}, pixel_height{};

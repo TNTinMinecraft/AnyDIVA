@@ -1,6 +1,6 @@
 # AnyDIVA 0.1.0
 
-AnyDIVA 是支持 Windows x64 和 macOS Apple Silicon 的 MV 播放器和节奏游戏。它用 C++20 直接读取本机游戏的 CPK 或解包 ROM，支持 MM 与 FT 画风、角色换装和数据模组。渲染使用 bgfx，窗口、音频和输入使用 SDL2。原版菜单和设置页使用本机游戏资源，调试界面使用 Dear ImGui。
+AnyDIVA 是支持 Windows x64 和 macOS Apple Silicon 的 MV 播放器和节奏游戏。它用 C++20 直接读取本机游戏的 CPK 或解包 ROM，支持 MM 与 FT 画风、角色换装和数据模组。渲染使用 bgfx，窗口、音频和输入使用 SDL3。原版菜单和设置页使用本机游戏资源，调试界面使用 Dear ImGui。
 
 仓库不包含游戏资源。运行时无需 .NET，也无需启动原版游戏。
 
@@ -50,7 +50,7 @@ cmake --install build --prefix win-x64
 .\win-x64\AnyDIVA.exe --version
 ```
 
-[离线构建与版本更新](docs/development.md#依赖管理)介绍如何预下载归档、复用缓存和切换工具链。[跨平台适配路线](docs/cross-platform.md)提供 Linux 核心、macOS 和 Android ARM64 构建步骤，以及独立的 SDL2 和 bgfx 桌面探针。
+[离线构建与版本更新](docs/development.md#依赖管理)介绍如何预下载归档、复用缓存和切换工具链。[跨平台适配路线](docs/cross-platform.md)提供 Linux 核心、macOS 和 Android ARM64 构建步骤，以及独立的 SDL3 和 bgfx 桌面探针。
 
 ## 运行
 

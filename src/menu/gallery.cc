@@ -563,7 +563,7 @@ struct Gallery::State {
       Accept();
       return;
     }
-    if (List() && key == SDLK_f) {
+    if (List() && key == SDLK_F) {
       alternate = !alternate;
       ListScores();
       return;
@@ -642,7 +642,7 @@ struct Gallery::State {
     // 加载期间主线程可能已收到设备拔出事件，接管音频后再确认一次设备状态。
     if (player->audio && player->audio->Audible()) {
       const auto id = player->audio->DeviceId();
-      if (SDL_GetAudioDeviceStatus(id) == SDL_AUDIO_STOPPED)
+      if (!player->audio->DeviceAvailable())
         player->audio->DeviceRemoved(id);
     }
     ShowControls();
@@ -650,7 +650,7 @@ struct Gallery::State {
   }
 
   // 画面等比居中。首帧就绪后才启动播放时钟，加载中收到的暂停请求继续有效。
-  void Playback() {
+  void DrawPlayback() {
     auto size = ImGui::GetIO().DisplaySize;
     auto& draw = *ImGui::GetBackgroundDrawList();
     draw.AddRectFilled({0, 0}, size, IM_COL32_BLACK);
@@ -1001,7 +1001,7 @@ struct Gallery::State {
     }
     if (Playing()) {
       try {
-        Playback();
+        DrawPlayback();
       } catch (const std::exception& e) {
         stop_next = true;
         message = e.what();

@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <utility>
 
+#include <SDL3/SDL_version.h>
+
 #include "menu/library.h"
 #include "menu/library_catalog.h"
 
@@ -64,9 +66,9 @@ void Library::AskClearQueue() {
 void Library::PromptKey(SDL_Keycode key) {
   if (dismiss_)
     return;
-  if (key == SDLK_y)
+  if (key == SDLK_Y)
     AnswerPrompt(true);
-  else if (key == SDLK_ESCAPE || key == SDLK_n)
+  else if (key == SDLK_ESCAPE || key == SDLK_N)
     AnswerPrompt(false);
   // 原始退出确认的“是 / 否”纵向排列。保留左右和 Tab，兼容键盘和手柄原有按键。
   else if (confirm_exit_ && game_ && (key == SDLK_UP || key == SDLK_DOWN))
@@ -103,7 +105,7 @@ void Library::Close() {
     return;
   if (game_)
     game_->CancelOptionPreview();
-  // SDL_QUIT 也可能在确认播放与下一次 Take() 之间到达，此时不能在退出弹窗背后启动演出。
+  // SDL_EVENT_QUIT 也可能在确认播放与下一次 Take() 之间到达，此时不能在退出弹窗背后启动演出。
   if (result_)
     ResumeMenu();
   cast_editor_.CancelPortraits();
@@ -192,7 +194,7 @@ void Library::Dialogs(Renderer* renderer, std::optional<std::string>* live_cast,
       ImGui::TextUnformatted("AnyDIVA");
       ImGui::Text("Dear ImGui %s", ImGui::GetVersion());
       ImGui::Text("SDL %d.%d.%d  /  bgfx", SDL_MAJOR_VERSION, SDL_MINOR_VERSION,
-                  SDL_PATCHLEVEL);
+                  SDL_MICRO_VERSION);
       ImGui::Separator();
       auto path = rom_.root.u8string();
       ImGui::TextWrapped("%s", reinterpret_cast<const char*>(path.c_str()));

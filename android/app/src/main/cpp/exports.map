@@ -1,4 +1,4 @@
 {
-  global: JNI_OnLoad; SDL_main; Java_io_github_anydiva_*; Java_org_libsdl_app_*;
+  global: JNI_OnLoad; SDL_main; Java_io_github_anydiva_*;
   local: *;
 };

@@ -11,7 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <bgfx/bgfx.h>
 #include <imgui.h>
 
@@ -146,6 +146,9 @@ class Renderer {
   ~Renderer();
   /// 返回实际启动的后端名称，可能与自动选择参数不同。
   const char* Backend() const;
+
+  /// 仅借用当前窗口，用于文字输入和其他需要指定目标窗口的 SDL 操作。
+  SDL_Window* Window() const { return window_; }
   /// 处理窗口尺寸和帧状态，窗口不可绘制时返回 false，无需调用 end。
   bool begin();
 

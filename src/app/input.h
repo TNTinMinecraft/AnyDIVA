@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include "app/arcade_slider.h"
 
@@ -27,8 +27,8 @@ enum class InputContext : uint8_t {
 
 /// 物理键盘和手柄经映射后产生的标准 SDL 事件键码，按判定通道排列。自定义按键不改变此顺序。
 inline constexpr SDL_Keycode kLaneKeys[] = {
-    SDLK_w, SDLK_d, SDLK_s, SDLK_a, SDLK_q,    SDLK_e,     SDLK_i, SDLK_l,
-    SDLK_k, SDLK_j, SDLK_u, SDLK_o, SDLK_LEFT, SDLK_RIGHT, SDLK_r, SDLK_y};
+    SDLK_W, SDLK_D, SDLK_S, SDLK_A, SDLK_Q,    SDLK_E,     SDLK_I, SDLK_L,
+    SDLK_K, SDLK_J, SDLK_U, SDLK_O, SDLK_LEFT, SDLK_RIGHT, SDLK_R, SDLK_Y};
 
 /// 前 16 槽沿用判定通道顺序，后 22 槽为组合键。0 表示未绑定。
 /// 手柄按钮按 SDL 枚举加一保存，扳机另用不随 SDL 枚举扩充而变化的编号。
@@ -69,7 +69,7 @@ class KeyAssignment;
 class Input {
  public:
   /// 屏幕手柄走相同的 SDL 控制器事件，使用独立于设备和 SDL 无效 ID 的来源。
-  static constexpr SDL_JoystickID kTouchPadID = -2;
+  static constexpr SDL_JoystickID kTouchPadID = SDL_MAX_UINT32 - 1;
 
   /// 复制可选映射并枚举手柄。手柄初始化失败时，键盘仍可用，错误由 Status() 返回。
   explicit Input(const InputMapping* mapping = nullptr);
@@ -82,7 +82,7 @@ class Input {
   Input(const Input&) = delete;
   Input& operator=(const Input&) = delete;
 
-  /// 按顺序消费一个 SDL 事件。同一路首次按下和最后松开才产生判定事件，时间戳单位为毫秒。
+  /// 按顺序消费一个 SDL 事件。同一路首次按下和最后松开才产生判定事件，保留 SDL 纳秒时间戳。
   std::vector<SDL_KeyboardEvent> Process(const SDL_Event& event,
                                          InputContext context);
   /// 在本轮 SDL 事件收集完毕后调用一次。组合键投影成一个整体，不逐方向判定。
@@ -132,8 +132,8 @@ class Input {
 
  private:
   struct Device {
-    SDL_GameController* handle{};
-    int instance{};
+    SDL_Gamepad* handle{};
+    SDL_JoystickID instance{};
   };
 
   InputMapping map_;
@@ -145,7 +145,7 @@ class Input {
     uint16_t axes{}, blocked_axes{};
     std::array<bool, 2> triggers{};
     std::array<ArcadeSlider::Half, 2> slider;
-    std::array<SDL_Keycode, SDL_CONTROLLER_BUTTON_MAX> shortcuts{};
+    std::array<SDL_Keycode, SDL_GAMEPAD_BUTTON_COUNT> shortcuts{};
     std::array<int8_t, 2> tilt{};
     SDL_Keycode navigation{};
 
@@ -166,45 +166,45 @@ class Input {
   bool vibration_{};
   ArcadeSlider slider_;
   bool arcade_{}, slider_loaded_{}, touch_edge_{};
-  void Pulse(int instance, uint16_t previous);
-  std::unordered_map<int, PadState> held_;
+  void Pulse(SDL_JoystickID instance, uint16_t previous);
+  std::unordered_map<SDL_JoystickID, PadState> held_;
   bool initialized_controller_{};
-  int previous_events_ = SDL_ENABLE;
+  bool previous_events_ = true;
   bool focused_ = true, mapping_changed_{};
   std::unique_ptr<KeyAssignment> editor_;
   std::string message_;
 
   /// 按连接实例 ID 查找已打开的手柄。返回借用句柄，未连接时返回空指针。
-  SDL_GameController* ControllerForInstance(int instance) const;
-  /// 按本次枚举的设备序号打开手柄。重复通知不会占用额外句柄。
-  void OpenDevice(int index);
+  SDL_Gamepad* ControllerForInstance(SDL_JoystickID instance) const;
+  /// 枚举与热插拔均按 SDL 实例 ID 打开手柄。重复通知不会占用额外句柄。
+  void OpenDevice(SDL_JoystickID instance);
   /// 关闭指定实例并移除其持键，随后需调用 UpdateEdges() 重算合并状态。
-  void CloseInstance(int instance);
+  void CloseInstance(SDL_JoystickID instance);
   /// 先松开再按下，只输出相对上次合并结果有变化的判定键。
-  void UpdateEdges(std::vector<SDL_KeyboardEvent>& out, uint32_t timestamp);
+  void UpdateEdges(std::vector<SDL_KeyboardEvent>& out, Uint64 timestamp);
   /// 在虚拟按键去重之前累计来源，保留已有方向上的新组合键。
   void CollectRhythmInput(uint64_t bindings, uint16_t down);
   /// 退出演奏时只撤销判定键，让切页前按下的 Start 等待对应的松键。
-  void ReleaseLanes(std::vector<SDL_KeyboardEvent>& out, uint32_t timestamp);
+  void ReleaseLanes(std::vector<SDL_KeyboardEvent>& out, Uint64 timestamp);
   /// 失焦、编辑器等会吞掉手柄松键的路径需清除导航快捷键。
   void ClearShortcuts();
   /// 用按下时的页面决定手柄快捷键，配对的松键仍使用该映射。
-  void PadButton(const SDL_ControllerButtonEvent& event, InputContext context,
+  void PadButton(const SDL_GamepadButtonEvent& event, InputContext context,
                  std::vector<SDL_KeyboardEvent>& out);
   /// 仅在演奏页面映射物理键并去掉判定键的重复事件。
   void Key(const SDL_KeyboardEvent& event, InputContext context,
            std::vector<SDL_KeyboardEvent>& out);
   /// 菜单左摇杆导航。演奏横轴映射滑动，触屏纵轴映射同侧的上下音符。
-  void Stick(const SDL_ControllerAxisEvent& axis, InputContext context,
+  void Stick(const SDL_GamepadAxisEvent& axis, InputContext context,
              std::vector<SDL_KeyboardEvent>& out);
-  void NavigateStick(const SDL_ControllerAxisEvent& axis, bool active,
+  void NavigateStick(const SDL_GamepadAxisEvent& axis, bool active,
                      std::vector<SDL_KeyboardEvent>& out);
-  /// 记录控制器实体按钮或扳机产生的槽变化，时间戳单位为毫秒。
-  void PadLane(int instance, int code, bool down, uint32_t timestamp,
+  /// 记录控制器实体按钮或扳机产生的槽变化，时间戳单位为纳秒。
+  void PadLane(SDL_JoystickID instance, int code, bool down, Uint64 timestamp,
                std::vector<SDL_KeyboardEvent>& out);
-  /// 合成无修饰键的 SDL 事件，保留原始毫秒时间戳。
+  /// 合成无修饰键的 SDL 事件，保留原始纳秒时间戳。
   static SDL_KeyboardEvent KeyEvent(SDL_Keycode key, bool down,
-                                    uint32_t timestamp);
+                                    Uint64 timestamp);
   /// 改键窗口退出时，只有校验通过的草稿才能覆盖当前映射。
   void FinishEditing();
 };

@@ -21,15 +21,17 @@
 
 ## 依赖管理
 
+本次迁移固定 [SDL 3.4.22](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22)。离线构建时先执行 `cmake -P cmake/Dependencies.cmake` 更新镜像，新增的 `sdl3.tar.gz` 与旧的 `sdl.tar.gz` 分开保存。新建构建目录可保留旧程序用于[音频时钟对照](sdl3.md)。桌面和 Android 都静态链接同一版 SDL3，并从 ImGui 现有归档编译 `imgui_impl_sdl3.cpp`。
+
 [Dependencies.cmake](../cmake/Dependencies.cmake)集中记录下载地址、版本或提交和 SHA-256。首次配置时，CMake FetchContent 优先读取 `ANYDIVA_ARCHIVE_DIR` 中的归档，缺包时从上游下载，在各自构建目录的 `_deps/` 下解压。默认镜像目录是项目的 `deps/`，可复用旧版压缩包。手动修改旧的解压目录不会影响新构建。
 
 | 构建入口 | CMake 获取的内容 |
 | --- | --- |
 | `-DANYDIVA_DESKTOP=OFF` | KKdLib、libdeflate、Mbed TLS，缺少浮点 `std::from_chars` 时加 fast_float |
 | `-S shaders/tool` | bgfx.cmake、bx、bimg、bgfx |
-| `-DANYDIVA_DESKTOP_PROBE_ONLY=ON` | 着色器工具所用的四项源码和 SDL2 |
+| `-DANYDIVA_DESKTOP_PROBE_ONLY=ON` | 着色器工具所用的四项源码和 SDL3 |
 | 默认桌面构建 | 核心和探针所需依赖、Dear ImGui、stb，另为 MinGW UCRT64 x64 提供静态 libvpx |
-| [Android 播放器](android-rom.md) | 核心、SDL2、bgfx 及其依赖、Dear ImGui、stb 和 libvpx 1.16.0 源码。预下载时加 `-DANYDIVA_PREFETCH_ANDROID=ON` |
+| [Android 播放器](android-rom.md) | 核心、SDL3、bgfx 及其依赖、Dear ImGui、stb 和 libvpx 1.16.0 源码。预下载时加 `-DANYDIVA_PREFETCH_ANDROID=ON` |
 
 zlib 和线程库由目标工具链提供。[标准库检查](../cmake/StandardLibrary.cmake)通过编译与链接探测浮点解析和 `std::jthread`。离线预下载会同时保留 fast_float 8.0.2，供使用 libc++ 的目标复用。成员名称现在直接比较，移除了 xxHash 依赖。其他桌面工具链使用系统 libvpx 或指定 [libvpx 路径](cross-platform.md)。`deps/cpk` 属于项目源码，请保留。
 

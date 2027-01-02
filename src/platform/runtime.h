@@ -21,9 +21,7 @@ class WaitTimer {
   void SleepUntil(std::chrono::steady_clock::time_point deadline);
 
  private:
-#ifdef _WIN32
-  void* handle_ = nullptr;
-#elif defined(__APPLE__)
+#ifdef __APPLE__
   int queue_ = -1;
 #endif
 };

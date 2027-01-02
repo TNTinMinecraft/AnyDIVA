@@ -83,37 +83,37 @@ void Library::ImguiKey(SDL_Keycode key) {
       break;
     case SDLK_RETURN:
     case SDLK_KP_ENTER:
-    case SDLK_v:
+    case SDLK_V:
       MenuOperation("se_ft_music_selector_enter_01");
       Launch(Mode::kMovie);
       break;
-    case SDLK_g:
+    case SDLK_G:
       MenuOperation("se_ft_music_selector_enter_01");
       Launch(Mode::kRhythm);
       break;
-    case SDLK_t:
+    case SDLK_T:
       MenuOperation("se_ft_music_selector_enter_01");
       Launch(Mode::kPractice);
       break;
-    case SDLK_p:
+    case SDLK_P:
       TogglePreview();
       break;
-    case SDLK_a:
+    case SDLK_A:
       ToggleQueue();
       break;
     case SDLK_F1:
       ToggleFavorite();
       break;
-    case SDLK_f:
+    case SDLK_F:
       sort_ = (sort_ + 1) % kSortCount;
       descending_ = false;
       sort_pending_ = true;
       Refresh();
       break;
-    case SDLK_q:
-    case SDLK_e:
+    case SDLK_Q:
+    case SDLK_E:
       filter_ =
-          (filter_ + (key == SDLK_e ? 1 : kFilterCount - 1)) % kFilterCount;
+          (filter_ + (key == SDLK_E ? 1 : kFilterCount - 1)) % kFilterCount;
       Refresh();
       break;
     case SDLK_F2:
@@ -122,7 +122,7 @@ void Library::ImguiKey(SDL_Keycode key) {
     case SDLK_F5:
       OpenGallery(Gallery::Page::kTheater);
       break;
-    case SDLK_o:
+    case SDLK_O:
     case SDLK_SPACE:  // 菜单上下文的手柄 Start，Y 已用于快速练习。
       show_settings_ = true;
       break;

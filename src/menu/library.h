@@ -16,7 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <SDL_keycode.h>
+#include <SDL3/SDL_keycode.h>
 #include <imgui.h>
 
 #include "actors/assets.h"

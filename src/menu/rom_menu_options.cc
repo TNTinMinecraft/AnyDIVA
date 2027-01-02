@@ -2,12 +2,14 @@
 #include <array>
 #include <cmath>
 #include <exception>
+#include <memory>
 #include <string>
 #include <utility>
 
-#include <SDL.h>
+#include <SDL3/SDL_video.h>
 #include <imgui.h>
 
+#include "media/audio_output.h"
 #include "menu/library.h"
 #include "menu/rom_menu_state.h"
 #include "menu/settings_layout.h"
@@ -81,14 +83,18 @@ OptionDevices Enumerate(const WindowChoice& current, bool interactive) {
   // 与 Renderer 创建窗口、ChangeWindow 校验所用的逻辑尺寸下限一致。
   constexpr OptionDevices::Size minimum{920, 560};
   if (interactive) {
-    for (int i = 0; i < SDL_GetNumAudioDevices(0); ++i)
-      if (auto name = SDL_GetAudioDeviceName(i, 0))
-        devices.audio.emplace_back(name);
-    for (int i = 0; i < SDL_GetNumVideoDisplays(); ++i) {
-      const char* name = SDL_GetDisplayName(i);
+    for (auto& name : AudioOutputNames())
+      devices.audio.push_back(std::move(name));
+    // SDL3 的显示器 ID 只在当前连接期间有效。偏好与窗口切换沿用列表下标。
+    int count{};
+    std::unique_ptr<SDL_DisplayID[], decltype(&SDL_free)> displays(
+        SDL_GetDisplays(&count), SDL_free);
+    for (int i = 0; displays && i < count; ++i) {
+      const auto id = displays[i];
+      const char* name = SDL_GetDisplayName(id);
       SDL_Rect bounds{};
-      // 使用完整桌面逻辑矩形。查询失败保留 SDL 编号，不把后续屏幕前移。
-      if (SDL_GetDisplayBounds(i, &bounds) != 0 && current.display == i)
+      // 使用完整桌面逻辑矩形。查询失败保留下标，不把后续屏幕前移。
+      if (!SDL_GetDisplayBounds(id, &bounds) && current.display == i)
         bounds = {0, 0, current.width, current.height};
       devices.AddDisplay(name ? name : "显示器 " + std::to_string(i + 1),
                          {bounds.w, bounds.h}, current, minimum);
@@ -588,7 +594,7 @@ void RomMenu::State::OptionKey(SDL_Keycode key) {
   } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
     library_.MenuOperation("se_ft_sys_enter_01");
   } else if (key == SDLK_UP || key == SDLK_DOWN || horizontal ||
-             (key == SDLK_r && options_.Prompt() == Dialog::kReset)) {
+             (key == SDLK_R && options_.Prompt() == Dialog::kReset)) {
     library_.MenuOperation("se_ft_sys_select_01");
   }
   if (before != options_.Prompt()) {
@@ -640,7 +646,7 @@ bool RomMenu::State::OptionPointer(float x, float y, float wheel, bool left) {
       for (int i = 0; i < 2; ++i)
         if (option_answers_[i].w > 0 &&
             option_answers_[i].Hit(x, y, 858, 104)) {
-          OptionKey(i ? SDLK_n : SDLK_y);
+          OptionKey(i ? SDLK_N : SDLK_Y);
           break;
         }
     return true;
@@ -651,13 +657,13 @@ bool RomMenu::State::OptionPointer(float x, float y, float wheel, bool left) {
     return true;
   if (y >= 1010) {
     if (x < 400 && options_.Current() == Panel::kTop)
-      OptionKey(SDLK_o);
+      OptionKey(SDLK_O);
     else if (x >= 1730)
       OptionKey(SDLK_ESCAPE);
     else if (x >= 1590)
       OptionKey(SDLK_RETURN);
     else if (x < 1340)
-      OptionKey(options_.Current() == Panel::kTop ? SDLK_F2 : SDLK_r);
+      OptionKey(options_.Current() == Panel::kTop ? SDLK_F2 : SDLK_R);
     return true;
   }
   for (int i = 0; i < options_.Rows(); ++i) {

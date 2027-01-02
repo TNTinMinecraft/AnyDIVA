@@ -6,29 +6,27 @@
 #include <memory>
 #include <utility>
 
-#include <SDL_gamecontroller.h>
-
 #include "menu/key_assignment.h"
 
 namespace anydiva {
 namespace {
 // 手柄枚举从零起，存档统一加一，使 INVALID 对应未绑定值零。
-constexpr int Button(SDL_GameControllerButton b) {
+constexpr int Button(SDL_GamepadButton b) {
   return int(b) + 1;
 }
 
 // 1DA7A0 默认恢复表。先方向键后面键，肩键和扳机各负责同侧滑动。
 // 未确认的四个设备输入码不硬绑到 L3/R3。双摇杆横轴由 Stick 单独处理。
-constexpr int kDefaultButtons[] = {Button(SDL_CONTROLLER_BUTTON_DPAD_UP),
-                                   Button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT),
-                                   Button(SDL_CONTROLLER_BUTTON_DPAD_DOWN),
-                                   Button(SDL_CONTROLLER_BUTTON_DPAD_LEFT),
-                                   Button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER),
-                                   Button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER),
-                                   Button(SDL_CONTROLLER_BUTTON_Y),
-                                   Button(SDL_CONTROLLER_BUTTON_B),
-                                   Button(SDL_CONTROLLER_BUTTON_A),
-                                   Button(SDL_CONTROLLER_BUTTON_X),
+constexpr int kDefaultButtons[] = {Button(SDL_GAMEPAD_BUTTON_DPAD_UP),
+                                   Button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+                                   Button(SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+                                   Button(SDL_GAMEPAD_BUTTON_DPAD_LEFT),
+                                   Button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER),
+                                   Button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
+                                   Button(SDL_GAMEPAD_BUTTON_NORTH),
+                                   Button(SDL_GAMEPAD_BUTTON_EAST),
+                                   Button(SDL_GAMEPAD_BUTTON_SOUTH),
+                                   Button(SDL_GAMEPAD_BUTTON_WEST),
                                    InputMapping::kLeftTrigger,
                                    InputMapping::kRightTrigger};
 
@@ -48,7 +46,7 @@ bool LaneKey(SDL_Keycode key) {
 }
 
 // 以实际配置查找存档槽，0 表示未映射。暂停时也用同一槽回收先前按下的来源。
-uint64_t BindingBit(const auto& bindings, int code) {
+uint64_t BindingBit(const auto& bindings, auto code) {
   if (!code)
     return 0;
   const auto first = std::begin(bindings), end = std::end(bindings);
@@ -57,59 +55,56 @@ uint64_t BindingBit(const auto& bindings, int code) {
 }
 
 // 屏幕图标表示固定音符，实体设备改键不应改变触屏的含义。
-uint64_t ButtonBit(const InputMapping& mapping, int instance, int code) {
+uint64_t ButtonBit(const InputMapping& mapping, SDL_JoystickID instance,
+                   int code) {
   return instance == Input::kTouchPadID ? BindingBit(kDefaultButtons, code)
                                         : BindingBit(mapping.buttons, code);
 }
 
 // 仅补全 SDL 没有映射的常见双摇杆 12 键布局。后续仍由 SDL 产生标准手柄事件，
 // 不同时读取原始按钮和控制器按钮。不能把方向盘、飞行摇杆等设备当作手柄。
-bool MapGenericPad(int index) {
-  const auto type = SDL_JoystickGetDeviceType(index);
-  if (type != SDL_JOYSTICK_TYPE_UNKNOWN &&
-      type != SDL_JOYSTICK_TYPE_GAMECONTROLLER)
+bool MapGenericPad(SDL_JoystickID instance) {
+  const auto type = SDL_GetJoystickTypeForID(instance);
+  if (type != SDL_JOYSTICK_TYPE_UNKNOWN && type != SDL_JOYSTICK_TYPE_GAMEPAD)
     return false;
-  auto* joystick = SDL_JoystickOpen(index);
+  auto* joystick = SDL_OpenJoystick(instance);
   if (!joystick)
     return false;
-  const int axes = SDL_JoystickNumAxes(joystick);
-  const int hats = SDL_JoystickNumHats(joystick);
-  const int buttons = SDL_JoystickNumButtons(joystick);
-  const auto guid = SDL_JoystickGetGUID(joystick);
-  SDL_JoystickClose(joystick);
+  const int axes = SDL_GetNumJoystickAxes(joystick);
+  const int hats = SDL_GetNumJoystickHats(joystick);
+  const int buttons = SDL_GetNumJoystickButtons(joystick);
+  SDL_CloseJoystick(joystick);
   if (axes != 4)
     return false;
-  const char* layout = nullptr;
+  // SDL3 用实例 ID 查找 GUID，星号占位保留设备自身的名称。
   if (buttons == 12 && hats == 1)
-    layout =
+    return SDL_SetGamepadMapping(
+        instance,
+        "*,*,leftx:a0,lefty:a1,rightx:a2,righty:a3,"
         "x:b0,a:b1,b:b2,y:b3,leftshoulder:b4,rightshoulder:b5,"
         "lefttrigger:b6,righttrigger:b7,back:b8,start:b9,"
         "leftstick:b10,rightstick:b11,dpup:h0.1,dpright:h0.2,"
-        "dpdown:h0.4,dpleft:h0.8,";
+        "dpdown:h0.4,dpleft:h0.8,");
 #ifdef __ANDROID__
-  // SDL2 Android 将 KEYCODE_BUTTON_1..12 放入按钮 20..31，并将方向帽转为按钮。
+  // SDL Android 将 KEYCODE_BUTTON_1..12 放入按钮 20..31，并将方向帽转为按钮。
   if (buttons == 32 && hats == 0)
-    layout =
+    return SDL_SetGamepadMapping(
+        instance,
+        "*,*,leftx:a0,lefty:a1,rightx:a2,righty:a3,"
         "x:b20,a:b21,b:b22,y:b23,leftshoulder:b24,rightshoulder:b25,"
         "lefttrigger:b26,righttrigger:b27,back:b28,start:b29,"
         "leftstick:b30,rightstick:b31,dpup:b11,dpright:b14,"
-        "dpdown:b12,dpleft:b13,";
+        "dpdown:b12,dpleft:b13,");
 #endif
-  if (!layout)
-    return false;
-  char id[33];
-  SDL_JoystickGetGUIDString(guid, id, sizeof(id));
-  const auto mapping =
-      std::string(id) + ",*,leftx:a0,lefty:a1,rightx:a2,righty:a3," + layout;
-  return SDL_GameControllerAddMapping(mapping.c_str()) >= 0;
+  return false;
 }
 
 }  // namespace
 
 bool InputMapping::ReservedButton(int code) {
-  return code == Button(SDL_CONTROLLER_BUTTON_START) ||
-         code == Button(SDL_CONTROLLER_BUTTON_BACK) ||
-         code == Button(SDL_CONTROLLER_BUTTON_GUIDE);
+  return code == Button(SDL_GAMEPAD_BUTTON_START) ||
+         code == Button(SDL_GAMEPAD_BUTTON_BACK) ||
+         code == Button(SDL_GAMEPAD_BUTTON_GUIDE);
 }
 
 // 默认布局同时用于首次启动和手动恢复默认值。
@@ -125,32 +120,40 @@ InputMapping InputMapping::Defaults() {
 Input::Input(const InputMapping* mapping) : map_(InputMapping::Defaults()) {
   if (mapping)
     SetMapping(*mapping);
-  if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) {
-    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) < 0) {
+  if (!SDL_WasInit(SDL_INIT_GAMEPAD)) {
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
       message_ = SDL_GetError();
       return;
     }
     initialized_controller_ = true;
   }
-  previous_events_ = SDL_GameControllerEventState(SDL_QUERY);
-  SDL_GameControllerEventState(SDL_ENABLE);
-  for (int i = 0, n = SDL_NumJoysticks(); i < n; ++i)
-    OpenDevice(i);
+  previous_events_ = SDL_GamepadEventsEnabled();
+  SDL_SetGamepadEventsEnabled(true);
+  // 还需为无 SDL 映射的双摇杆设备补表，因此枚举所有摇杆。
+  int count = 0;
+  auto* devices = SDL_GetJoysticks(&count);
+  if (!devices) {
+    message_ = SDL_GetError();
+    return;
+  }
+  for (int i = 0; i < count; ++i)
+    OpenDevice(devices[i]);
+  SDL_free(devices);
 }
 
 // 先关闭所有实例，再恢复 SDL 的全局事件开关。
 Input::~Input() {
   for (auto& d : controllers_)
     if (d.handle)
-      SDL_GameControllerClose(d.handle);
-  if (SDL_WasInit(SDL_INIT_GAMECONTROLLER))
-    SDL_GameControllerEventState(previous_events_);
+      SDL_CloseGamepad(d.handle);
+  if (SDL_WasInit(SDL_INIT_GAMEPAD))
+    SDL_SetGamepadEventsEnabled(previous_events_);
   if (initialized_controller_)
-    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
 
 // SDL 热插拔只保证连接期间实例 ID 稳定，不能以枚举序号跟踪已打开设备。
-SDL_GameController* Input::ControllerForInstance(int instance) const {
+SDL_Gamepad* Input::ControllerForInstance(SDL_JoystickID instance) const {
   for (const auto& d : controllers_)
     if (d.instance == instance)
       return d.handle;
@@ -158,29 +161,27 @@ SDL_GameController* Input::ControllerForInstance(int instance) const {
 }
 
 // 启动枚举与添加通知可能重复，已存在的实例只保留一份引用。
-void Input::OpenDevice(int index) {
-  if (index < 0 ||
-      ControllerForInstance(SDL_JoystickGetDeviceInstanceID(index)) ||
-      (!SDL_IsGameController(index) && !MapGenericPad(index)))
+void Input::OpenDevice(SDL_JoystickID instance) {
+  if (!instance || instance == kTouchPadID || ControllerForInstance(instance) ||
+      (!SDL_IsGamepad(instance) && !MapGenericPad(instance)))
     return;
-  auto* c = SDL_GameControllerOpen(index);
+  auto* c = SDL_OpenGamepad(instance);
   if (!c) {
     message_ = SDL_GetError();
     return;
   }
-  int instance = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c));
   controllers_.push_back({c, instance});
-  auto name = SDL_GameControllerName(c);
+  auto name = SDL_GetGamepadName(c);
   message_ = std::string("手柄已连接  ") + (name ? name : "");
 }
 
 // 只移除指定设备的持键状态，调用方随后汇总剩余来源。
-void Input::CloseInstance(int instance) {
+void Input::CloseInstance(SDL_JoystickID instance) {
   held_.erase(instance);
   for (auto it = controllers_.begin(); it != controllers_.end(); ++it)
     if (it->instance == instance) {
       if (it->handle)
-        SDL_GameControllerClose(it->handle);
+        SDL_CloseGamepad(it->handle);
       controllers_.erase(it);
       message_ = "手柄已断开";
       return;
@@ -221,7 +222,7 @@ void Input::ResetRhythmInput() {
 }
 
 // 合并所有物理来源后，按先松开再按下的顺序生成变化，避免摇杆反向时误判双押。
-void Input::UpdateEdges(std::vector<SDL_KeyboardEvent>& out, uint32_t t) {
+void Input::UpdateEdges(std::vector<SDL_KeyboardEvent>& out, Uint64 t) {
   uint64_t slots = keyboard_;
   uint16_t axes = 0;
   for (const auto& [_, pad] : held_) {
@@ -246,76 +247,75 @@ void Input::UpdateEdges(std::vector<SDL_KeyboardEvent>& out, uint32_t t) {
   pressed_ = now;
 }
 
-// 合成按键沿用原 SDL 毫秒时间戳，不携带重复标志或键盘修饰键。
+// 合成按键沿用原 SDL 纳秒时间戳，不携带重复标志或键盘修饰键。
 SDL_KeyboardEvent Input::KeyEvent(SDL_Keycode key, bool down,
-                                  uint32_t timestamp) {
+                                  Uint64 timestamp) {
   SDL_KeyboardEvent e{};
-  e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+  e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
   e.timestamp = timestamp;
-  e.state = down ? SDL_PRESSED : SDL_RELEASED;
-  e.repeat = 0;
-  e.keysym.sym = key;
-  e.keysym.scancode = SDL_GetScancodeFromKey(key);
-  e.keysym.mod = KMOD_NONE;
+  e.down = down;
+  e.key = key;
+  e.scancode = SDL_GetScancodeFromKey(key, nullptr);
+  e.mod = SDL_KMOD_NONE;
   return e;
 }
 
 // 只有导航和保留按钮走这张表。阵容编辑时肩键翻页，L3/R3 分别发送 F7 和 F2。
 static SDL_Keycode Navigation(uint8_t b, InputContext context) {
   if (context == InputContext::kMenu) {
-    if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER)
+    if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
       return SDLK_F7;
-    if (b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)
+    if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
       return SDLK_F4;
-    if (b == SDL_CONTROLLER_BUTTON_LEFTSTICK)
-      return SDLK_a;
-    if (b == SDL_CONTROLLER_BUTTON_RIGHTSTICK)
-      return SDLK_p;
+    if (b == SDL_GAMEPAD_BUTTON_LEFT_STICK)
+      return SDLK_A;
+    if (b == SDL_GAMEPAD_BUTTON_RIGHT_STICK)
+      return SDLK_P;
   } else if (context == InputContext::kMovie ||
              context == InputContext::kPaused) {
-    if (b == SDL_CONTROLLER_BUTTON_X)
+    if (b == SDL_GAMEPAD_BUTTON_WEST)
       return SDLK_F2;
-    if (b == SDL_CONTROLLER_BUTTON_Y)
+    if (b == SDL_GAMEPAD_BUTTON_NORTH)
       return SDLK_F3;
-    if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER)
+    if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
       return SDLK_F7;
-    if (b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)
+    if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
       return SDLK_F4;
   } else if (context == InputContext::kCast) {
-    if (b == SDL_CONTROLLER_BUTTON_LEFTSTICK)
+    if (b == SDL_GAMEPAD_BUTTON_LEFT_STICK)
       return SDLK_F7;
-    if (b == SDL_CONTROLLER_BUTTON_RIGHTSTICK)
+    if (b == SDL_GAMEPAD_BUTTON_RIGHT_STICK)
       return SDLK_F2;
-    if (b == SDL_CONTROLLER_BUTTON_X)
+    if (b == SDL_GAMEPAD_BUTTON_WEST)
       return SDLK_F4;
-    if (b == SDL_CONTROLLER_BUTTON_Y)
+    if (b == SDL_GAMEPAD_BUTTON_NORTH)
       return SDLK_F3;
-    if (b == SDL_CONTROLLER_BUTTON_START)
+    if (b == SDL_GAMEPAD_BUTTON_START)
       return SDLK_TAB;
-    if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER)
+    if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
       return SDLK_PAGEUP;
-    if (b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)
+    if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
       return SDLK_PAGEDOWN;
   }
   switch (b) {
-    case SDL_CONTROLLER_BUTTON_A:
+    case SDL_GAMEPAD_BUTTON_SOUTH:
       return SDLK_RETURN;
-    case SDL_CONTROLLER_BUTTON_BACK:
-    case SDL_CONTROLLER_BUTTON_B:
+    case SDL_GAMEPAD_BUTTON_BACK:
+    case SDL_GAMEPAD_BUTTON_EAST:
       return SDLK_ESCAPE;
-    case SDL_CONTROLLER_BUTTON_X:
-      return SDLK_g;
-    case SDL_CONTROLLER_BUTTON_Y:
-      return SDLK_t;
-    case SDL_CONTROLLER_BUTTON_DPAD_UP:
+    case SDL_GAMEPAD_BUTTON_WEST:
+      return SDLK_G;
+    case SDL_GAMEPAD_BUTTON_NORTH:
+      return SDLK_T;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP:
       return SDLK_UP;
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
       return SDLK_DOWN;
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
       return SDLK_LEFT;
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
       return SDLK_RIGHT;
-    case SDL_CONTROLLER_BUTTON_START:
+    case SDL_GAMEPAD_BUTTON_START:
       return SDLK_SPACE;
     default:
       return SDLK_UNKNOWN;
@@ -346,10 +346,10 @@ void Input::SetArcadeController(bool enabled,
 }
 
 // 每次拨动只移动一项，斜向不连发。记录非导航页的偏转，避免暂停时误选下一项。
-void Input::NavigateStick(const SDL_ControllerAxisEvent& e, bool active,
+void Input::NavigateStick(const SDL_GamepadAxisEvent& e, bool active,
                           std::vector<SDL_KeyboardEvent>& out) {
   auto& pad = held_[e.which];
-  const bool vertical = e.axis == SDL_CONTROLLER_AXIS_LEFTY;
+  const bool vertical = e.axis == SDL_GAMEPAD_AXIS_LEFTY;
   if (pad.axes & 0x30u)  // 暂停时仍由左摇杆持有的滑动必须先释放。
     active = false;
   auto& tilt = pad.tilt[vertical];
@@ -377,13 +377,13 @@ void Input::NavigateStick(const SDL_ControllerAxisEvent& e, bool active,
 }
 
 // 左、右摇杆分别占用 4/5 与 10/11 两对滑动键，触发和回中使用不同的阈值。
-void Input::Stick(const SDL_ControllerAxisEvent& e, InputContext context,
+void Input::Stick(const SDL_GamepadAxisEvent& e, InputContext context,
                   std::vector<SDL_KeyboardEvent>& out) {
   const bool enabled = focused_ && !editor_;
   const bool playing = enabled && context == InputContext::kPlaying;
-  if (e.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ||
-      e.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
-    const bool right = e.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
+  if (e.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ||
+      e.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+    const bool right = e.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
     auto& held = held_[e.which].triggers[right];
     const bool down = e.value > (held ? 6000 : 8000);
     if (down == held)
@@ -397,11 +397,11 @@ void Input::Stick(const SDL_ControllerAxisEvent& e, InputContext context,
       PadLane(e.which, code, down, e.timestamp, out);
     return;
   }
-  if (e.axis > SDL_CONTROLLER_AXIS_RIGHTY)
+  if (e.axis > SDL_GAMEPAD_AXIS_RIGHTY)
     return;
-  const bool right_stick = e.axis >= SDL_CONTROLLER_AXIS_RIGHTX;
-  const bool vertical = e.axis == SDL_CONTROLLER_AXIS_LEFTY ||
-                        e.axis == SDL_CONTROLLER_AXIS_RIGHTY;
+  const bool right_stick = e.axis >= SDL_GAMEPAD_AXIS_RIGHTX;
+  const bool vertical =
+      e.axis == SDL_GAMEPAD_AXIS_LEFTY || e.axis == SDL_GAMEPAD_AXIS_RIGHTY;
   const bool physical = e.which != kTouchPadID;
   const bool slider = physical && arcade_;
   if (physical && !slider && !right_stick)
@@ -419,12 +419,12 @@ void Input::Stick(const SDL_ControllerAxisEvent& e, InputContext context,
     auto& half = pad.slider[right_stick];
     if (auto* controller = ControllerForInstance(e.which)) {
       // SDL 分两次投递同一报告的 X、Y。查询同一时刻的完整轴对，避免把中间值误判为滑动。
-      half.x = SDL_GameControllerGetAxis(
-          controller,
-          right_stick ? SDL_CONTROLLER_AXIS_RIGHTX : SDL_CONTROLLER_AXIS_LEFTX);
-      half.y = SDL_GameControllerGetAxis(
-          controller,
-          right_stick ? SDL_CONTROLLER_AXIS_RIGHTY : SDL_CONTROLLER_AXIS_LEFTY);
+      half.x =
+          SDL_GetGamepadAxis(controller, right_stick ? SDL_GAMEPAD_AXIS_RIGHTX
+                                                     : SDL_GAMEPAD_AXIS_LEFTX);
+      half.y =
+          SDL_GetGamepadAxis(controller, right_stick ? SDL_GAMEPAD_AXIS_RIGHTY
+                                                     : SDL_GAMEPAD_AXIS_LEFTY);
       half.have_x = half.have_y = true;
     } else if (vertical) {
       half.y = e.value;
@@ -458,7 +458,9 @@ void Input::Stick(const SDL_ControllerAxisEvent& e, InputContext context,
   const int release = physical ? 6000 : 9800;
   const int low = (prior & negative) ? -release : -engage;
   const int high = (prior & positive) ? release : engage;
-  const uint16_t next = e.value < low ? negative : e.value > high ? positive : 0;
+  const uint16_t next = e.value < low    ? negative
+                        : e.value > high ? positive
+                                         : 0;
   if (!playing) {
     pad.axes &= ~mask | next;
     pad.blocked_axes = (pad.blocked_axes & ~mask) | (next & ~pad.axes);
@@ -471,11 +473,11 @@ void Input::Stick(const SDL_ControllerAxisEvent& e, InputContext context,
 }
 
 // 记录按下那一刻的快捷键。打开阵容后松开 RB 仍是松开 F4，不能变成向下翻页。
-void Input::PadButton(const SDL_ControllerButtonEvent& e, InputContext context,
+void Input::PadButton(const SDL_GamepadButtonEvent& e, InputContext context,
                       std::vector<SDL_KeyboardEvent>& out) {
-  const bool down = e.type == SDL_CONTROLLERBUTTONDOWN;
+  const bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
   const auto b = e.button;
-  if (b >= SDL_CONTROLLER_BUTTON_MAX)
+  if (b >= SDL_GAMEPAD_BUTTON_COUNT)
     return;
   auto& pad = held_[e.which];
   auto& shortcut = pad.shortcuts[b];
@@ -505,8 +507,8 @@ void Input::PadButton(const SDL_ControllerButtonEvent& e, InputContext context,
 }
 
 // 保留各物理来源持有的槽，组合键抬起不能同时松开仍由单键按住的音符。
-void Input::PadLane(int instance, int code, bool down, uint32_t timestamp,
-                    std::vector<SDL_KeyboardEvent>& out) {
+void Input::PadLane(SDL_JoystickID instance, int code, bool down,
+                    Uint64 timestamp, std::vector<SDL_KeyboardEvent>& out) {
   const auto bit = ButtonBit(map_, instance, code);
   if (!bit)
     return;
@@ -521,9 +523,9 @@ void Input::PadLane(int instance, int code, bool down, uint32_t timestamp,
 // 演奏时将自定义按键转换为判定层约定的键码，并屏蔽已被替换的默认键。
 void Input::Key(const SDL_KeyboardEvent& e, InputContext context,
                 std::vector<SDL_KeyboardEvent>& out) {
-  const auto bit = BindingBit(map_.keys, e.keysym.sym);
+  const auto bit = BindingBit(map_.keys, e.key);
   if (context == InputContext::kPaused && (keyboard_ & bit)) {
-    if (e.type == SDL_KEYUP) {
+    if (e.type == SDL_EVENT_KEY_UP) {
       keyboard_ &= ~bit;
       UpdateEdges(out, e.timestamp);
     }
@@ -531,24 +533,24 @@ void Input::Key(const SDL_KeyboardEvent& e, InputContext context,
   }
   if (context != InputContext::kPlaying) {
     // 切出演奏后的首个事件本身可能就是松键，ReleaseLanes 已经补过一次时不要重复转发。
-    if (e.type == SDL_KEYUP &&
+    if (e.type == SDL_EVENT_KEY_UP &&
         std::any_of(out.begin(), out.end(), [&](const auto& sent) {
-          return sent.type == SDL_KEYUP && sent.keysym.sym == e.keysym.sym;
+          return sent.type == SDL_EVENT_KEY_UP && sent.key == e.key;
         }))
       return;
     out.push_back(e);
     return;
   }
-  if (e.keysym.sym == SDLK_UNKNOWN)
+  if (e.key == SDLK_UNKNOWN)
     return;
   if (!bit) {
-    if (!LaneKey(e.keysym.sym))
+    if (!LaneKey(e.key))
       out.push_back(e);
     return;
   }
-  if (e.type == SDL_KEYDOWN && e.repeat)
+  if (e.type == SDL_EVENT_KEY_DOWN && e.repeat)
     return;
-  if (e.type == SDL_KEYDOWN)
+  if (e.type == SDL_EVENT_KEY_DOWN)
     keyboard_ |= bit;
   else
     keyboard_ &= ~bit;
@@ -557,7 +559,7 @@ void Input::Key(const SDL_KeyboardEvent& e, InputContext context,
 
 // 只反馈本设备新按下的演奏通道。摇杆持续偏转、重复包、菜单键和松键都不振动。
 // SDL 不支持振动时仍正常送出按键。强度与 35 ms 时长为本机默认值。
-void Input::Pulse(int instance, uint16_t previous) {
+void Input::Pulse(SDL_JoystickID instance, uint16_t previous) {
   if (!(pressed_ & ~previous))
     return;
   if (instance == kTouchPadID) {
@@ -566,12 +568,8 @@ void Input::Pulse(int instance, uint16_t previous) {
   }
   if (!vibration_)
     return;
-  for (const auto& device : controllers_) {
-    if (device.instance == instance) {
-      SDL_GameControllerRumble(device.handle, 0x2800, 0x4800, 35);
-      return;
-    }
-  }
+  if (auto* gamepad = ControllerForInstance(instance))
+    SDL_RumbleGamepad(gamepad, 0x2800, 0x4800, 35);
 }
 
 // 热插拔和焦点事件优先于改键和页面快捷键，否则拔掉正在按住的手柄会留下卡键。
@@ -589,27 +587,29 @@ std::vector<SDL_KeyboardEvent> Input::Process(const SDL_Event& e,
   else if ((context != InputContext::kPlaying || editor_) &&
            (pressed_ || arcade_ || rhythm_.Changed()))
     ReleaseLanes(out, e.common.timestamp);
-  if (e.type == SDL_CONTROLLERDEVICEADDED) {
-    OpenDevice(e.cdevice.which);
+  if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
+    OpenDevice(e.gdevice.which);
     return out;
   }
-  // SDL 尚未识别的手柄只会发出 JOYDEVICEADDED。
-  if (e.type == SDL_JOYDEVICEADDED) {
+  // SDL 尚未识别的手柄只会发出 JOYSTICK_ADDED。
+  if (e.type == SDL_EVENT_JOYSTICK_ADDED) {
     OpenDevice(e.jdevice.which);
     return out;
   }
-  if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
-    CloseInstance(e.cdevice.which);
-    UpdateEdges(out, e.cdevice.timestamp);
+  if (e.type == SDL_EVENT_GAMEPAD_REMOVED ||
+      e.type == SDL_EVENT_JOYSTICK_REMOVED) {
+    CloseInstance(e.type == SDL_EVENT_GAMEPAD_REMOVED ? e.gdevice.which
+                                                      : e.jdevice.which);
+    UpdateEdges(out, e.common.timestamp);
     return out;
   }
-  if (e.type == SDL_CONTROLLERDEVICEREMAPPED) {
+  if (e.type == SDL_EVENT_GAMEPAD_REMAPPED) {
     // SDL 更新映射后仍是同一个手柄。若丢弃回中状态，摇杆微小抖动会多判一次滑动。
-    if (auto it = held_.find(e.cdevice.which); it != held_.end()) {
+    if (auto it = held_.find(e.gdevice.which); it != held_.end()) {
       it->second.ReleaseLanes();
       it->second.shortcuts.fill(SDLK_UNKNOWN);
       it->second.navigation = SDLK_UNKNOWN;
-      UpdateEdges(out, e.cdevice.timestamp);
+      UpdateEdges(out, e.gdevice.timestamp);
     }
     return out;
   }
@@ -620,24 +620,25 @@ std::vector<SDL_KeyboardEvent> Input::Process(const SDL_Event& e,
     if (editor_)
       editor_->CancelPrompt();
   };
-  if (e.type == SDL_WINDOWEVENT) {
-    if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-      focused_ = false;
-      interrupt();
-    } else if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
-      focused_ = true;
+  if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+    focused_ = false;
+    interrupt();
+    return out;
+  }
+  if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+    focused_ = true;
     return out;
   }
   const auto previous = pressed_;
-  if (e.type == SDL_CONTROLLERAXISMOTION) {
-    Stick(e.caxis, context, out);
-    Pulse(e.caxis.which, previous);
+  if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+    Stick(e.gaxis, context, out);
+    Pulse(e.gaxis.which, previous);
     return out;
   }
   if (!focused_)
     return out;
-  if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym == SDLK_F3 &&
-      (e.key.keysym.mod & KMOD_CTRL)) {
+  if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F3 &&
+      (e.key.mod & SDL_KMOD_CTRL)) {
     // 阵容弹窗会挡住改键窗口，避免进入无法操作的编辑状态。
     if (!editor_ && context == InputContext::kCast)
       return out;
@@ -654,13 +655,13 @@ std::vector<SDL_KeyboardEvent> Input::Process(const SDL_Event& e,
     return out;
   }
   switch (e.type) {
-    case SDL_CONTROLLERBUTTONDOWN:
-    case SDL_CONTROLLERBUTTONUP:
-      PadButton(e.cbutton, context, out);
-      Pulse(e.cbutton.which, previous);
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+      PadButton(e.gbutton, context, out);
+      Pulse(e.gbutton.which, previous);
       break;
-    case SDL_KEYDOWN:
-    case SDL_KEYUP:
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
       Key(e.key, context, out);
       break;
     default:
@@ -671,7 +672,7 @@ std::vector<SDL_KeyboardEvent> Input::Process(const SDL_Event& e,
 
 // 阵容和结算只收回判定键，避免覆盖触发这次切页的手柄导航键。
 void Input::ReleaseLanes(std::vector<SDL_KeyboardEvent>& out,
-                         uint32_t timestamp) {
+                         Uint64 timestamp) {
   keyboard_ = 0;
   for (auto& [_, pad] : held_)
     pad.ReleaseLanes();
@@ -687,10 +688,10 @@ void Input::ClearShortcuts() {
   }
 }
 
-// 外部直接重置时没有触发事件，使用当前 SDL 毫秒时钟生成松键。
+// 外部直接重置时没有触发事件，使用当前 SDL 纳秒时钟生成松键。
 void Input::ReleaseAll(std::vector<SDL_KeyboardEvent>& out) {
   ClearShortcuts();
-  ReleaseLanes(out, SDL_GetTicks());
+  ReleaseLanes(out, SDL_GetTicksNS());
 }
 
 // 代码直接打开编辑器时也要取消快捷键归属，判定键在下一次 Process() 中输出松键。
@@ -721,8 +722,8 @@ void Input::SetMapping(const InputMapping& next) {
   else if (next.keys == InputMapping{}.keys)
     normalized.keys = InputMapping::Defaults().keys;
   // 旧版将 Back 和 Start 分配给备用滑键，现迁移为未绑定以保留暂停和返回。
-  if (normalized.buttons[12] == Button(SDL_CONTROLLER_BUTTON_BACK) &&
-      normalized.buttons[13] == Button(SDL_CONTROLLER_BUTTON_START))
+  if (normalized.buttons[12] == Button(SDL_GAMEPAD_BUTTON_BACK) &&
+      normalized.buttons[13] == Button(SDL_GAMEPAD_BUTTON_START))
     normalized.buttons[12] = normalized.buttons[13] = 0;
   auto bad = normalized.Conflicts(false);
   if (!bad.empty()) {
@@ -760,7 +761,7 @@ void Input::Draw() {
     return;
   const auto* name = controllers_.empty()
                          ? nullptr
-                         : SDL_GameControllerName(controllers_.front().handle);
+                         : SDL_GetGamepadName(controllers_.front().handle);
   editor_->Draw(int(controllers_.size()), name);
   FinishEditing();
 }

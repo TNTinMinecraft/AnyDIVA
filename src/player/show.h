@@ -195,7 +195,7 @@ struct Show {
   // 以未补偿的音轨秒推进一次判定并提交反馈。校准仅在目标派发时读取。
   void AdvanceRhythm(double time);
   // 普通 MV 按秒快进，调试模式暂停后定位到相邻整帧、镜头或舞台场次。
-  void Navigate(SDL_Keycode key, Uint16 modifiers);
+  void Navigate(SDL_Keycode key, SDL_Keymod modifiers);
   // 预热与正常播放提交同一组场景通道，预热不绘制覆盖加载页的 ImGui 元素。
   bool ComposeScene(Renderer& renderer, double t, bool opening);
   // 固定时刻的离屏取景需要同步取得舞台，正常播放允许异步预载。

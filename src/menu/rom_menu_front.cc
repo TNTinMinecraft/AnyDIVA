@@ -40,9 +40,9 @@ SDL_Keycode DrawShortcuts(rom_menu_internal::AnimationBook& book,
   // 7344 EID 810–886 的六项。各语言共用图块编号，图块宽度由各自的语言包决定。
   constexpr Shortcut kSelector[] = {{"keytxt_n_01", "Esc", SDLK_ESCAPE},
                                     {"keytxt_n_02", "Enter", SDLK_RETURN},
-                                    {"keytxt_n_08", "R", SDLK_r},
+                                    {"keytxt_n_08", "R", SDLK_R},
                                     {"keytxt_n_10", "F1", SDLK_F1},
-                                    {"keytxt_n_11", "T", SDLK_t},
+                                    {"keytxt_n_11", "T", SDLK_T},
                                     {"keytxt_n_06", "F2", SDLK_SLASH}};
   // 录屏 230 s、233 s，开始设置只显示四项。左右共用一个宽键帽，点两半分别切换。
   constexpr Shortcut kStart[] = {{"keytxt_n_01", "Esc", SDLK_ESCAPE},

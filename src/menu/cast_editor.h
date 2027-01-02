@@ -7,7 +7,7 @@
 #include <optional>
 #include <string>
 
-#include <SDL_keycode.h>
+#include <SDL3/SDL_keycode.h>
 
 #include "actors/assets.h"
 

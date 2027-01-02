@@ -362,7 +362,7 @@ int RhythmHud::ResultPage() const {
 int RhythmHud::ResultKey(int key) {
   auto& state = *data_;
   switch (key) {
-    case SDLK_r:
+    case SDLK_R:
       return 2;
     case SDLK_ESCAPE:
       return 3;

@@ -73,7 +73,7 @@ void TestReload(LibraryHost& host, const Options& options, Renderer& renderer) {
     std::weak_ptr<AssetMount> previous = host->rom.mount;
     draw();
     const bool resource_menu = host->menu.RomMode();
-    host->menu.Key(SDLK_o, false);
+    host->menu.Key(SDLK_O, false);
     draw();
     // 原版扩展页没有 ImGui 的窗口模式行。
     const int language_row = menu_settings::kLanguage - int(resource_menu);

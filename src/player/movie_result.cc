@@ -66,7 +66,7 @@ void Show::MovieResultKey(SDL_Keycode key) {
     case SDLK_ESCAPE:
       leave = true;
       break;
-    case SDLK_r:
+    case SDLK_R:
       Retry();
       break;
     case SDLK_RETURN:
